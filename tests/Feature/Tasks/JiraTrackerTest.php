@@ -64,8 +64,8 @@ it('returns transitions list with id and target status name', function (): void 
     ]);
 
     expect(makeJiraTracker()->getTransitions('TODO-1'))->toBe([
-        ['id' => '11', 'name' => 'In Progress'],
-        ['id' => '21', 'name' => 'Review'],
+        ['id' => '11', 'name' => '', 'to_name' => 'In Progress'],
+        ['id' => '21', 'name' => '', 'to_name' => 'Review'],
     ]);
 });
 
@@ -90,7 +90,7 @@ it('throws when no transition matches the requested status', function (): void {
     ]);
 
     makeJiraTracker()->transition('TODO-1', 'Done');
-})->throws(RuntimeException::class, "No transition named 'Done'");
+})->throws(RuntimeException::class, "No transition matching 'Done'");
 
 it('posts an ADF-wrapped comment body', function (): void {
     Http::fake([

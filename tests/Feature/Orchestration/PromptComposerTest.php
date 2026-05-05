@@ -37,7 +37,7 @@ it('frames a NEW task prompt for the PM', function (): void {
     expect($prompt)->toContain('TODO-1');
     expect($prompt)->toContain('Add filter');
     expect($prompt)->toContain('detail');
-    expect($prompt)->toContain('(no comments)');
+    expect($prompt)->toContain('(no new comments)');
 });
 
 it('frames a RETURNED task prompt for the PM and surfaces comment text', function (): void {

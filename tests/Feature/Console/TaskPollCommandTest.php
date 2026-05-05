@@ -27,6 +27,7 @@ it('runs a single tick against the active tracker and reports dispatches', funct
         public function getTransitions(string $taskId): array { return []; }
         public function transition(string $taskId, string $targetStatusName): void {}
         public function addComment(string $taskId, string $body): void {}
+        public function unassign(string $taskId): void {}
     };
 
     $registry = new class($tracker) implements TrackerRegistry {

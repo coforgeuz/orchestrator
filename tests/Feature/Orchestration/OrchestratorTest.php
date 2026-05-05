@@ -10,13 +10,34 @@ use App\AI\Contracts\ProviderRegistry;
 use App\Models\AgentMessage;
 use App\Models\Run;
 use App\Models\TaskRun;
+use App\Orchestration\DependencyChecker;
 use App\Orchestration\Jobs\RunAgentTask;
 use App\Orchestration\Orchestrator;
 use App\Orchestration\PromptComposer;
 use App\Support\ProjectResolver;
+use App\Tasks\Contracts\TaskTracker;
+use App\Tasks\Contracts\TrackerRegistry;
 use App\Tasks\TaskItem;
 use Illuminate\Support\Facades\Queue;
 use Tests\Support\FakeLlmDriver;
+
+function makeStubTrackerRegistry(): TrackerRegistry
+{
+    $tracker = new class implements TaskTracker {
+        public function name(): string { return 'jira'; }
+        public function searchOpenTasks(): array { return []; }
+        public function getTransitions(string $taskId): array { return []; }
+        public function transition(string $taskId, string $targetStatusName): void {}
+        public function addComment(string $taskId, string $body): void {}
+        public function unassign(string $taskId): void {}
+    };
+
+    return new class($tracker) implements TrackerRegistry {
+        public function __construct(private TaskTracker $tracker) {}
+        public function get(?string $name = null): TaskTracker { return $this->tracker; }
+        public function available(): array { return [$this->tracker->name()]; }
+    };
+}
 
 function makeOrchestratorWithPmResponse(string $pmJson): Orchestrator
 {
@@ -36,7 +57,13 @@ function makeOrchestratorWithPmResponse(string $pmJson): Orchestrator
 
     $projects = new ProjectResolver(defaultPath: sys_get_temp_dir(), paths: []);
 
-    return new Orchestrator($factory, $projects, new PromptComposer);
+    return new Orchestrator(
+        $factory,
+        $projects,
+        new PromptComposer,
+        makeStubTrackerRegistry(),
+        new DependencyChecker,
+    );
 }
 
 function makeTaskItem(string $id = 'TODO-1'): TaskItem
@@ -59,7 +86,7 @@ function makeTaskItem(string $id = 'TODO-1'): TaskItem
 it('creates a Run and persists the task payload', function (): void {
     Queue::fake();
 
-    $json = json_encode(['plan' => [
+    $json = json_encode(['action' => 'plan', 'plan' => [
         ['id' => 'be-1', 'role' => 'backend', 'title' => 'A', 'description' => 'd'],
     ]]);
 
@@ -77,7 +104,7 @@ it('creates a Run and persists the task payload', function (): void {
 it('persists the PM plan as TaskRun rows with dependencies', function (): void {
     Queue::fake();
 
-    $json = json_encode(['plan' => [
+    $json = json_encode(['action' => 'plan', 'plan' => [
         ['id' => 'be-1', 'role' => 'backend', 'title' => 'A', 'description' => 'd'],
         ['id' => 'fe-1', 'role' => 'frontend', 'title' => 'B', 'description' => 'd'],
         ['id' => 'qa-1', 'role' => 'qa', 'title' => 'V', 'description' => 'd', 'depends_on' => ['be-1', 'fe-1']],
@@ -97,7 +124,7 @@ it('persists the PM plan as TaskRun rows with dependencies', function (): void {
 it('dispatches a RunAgentTask job per planned task', function (): void {
     Queue::fake();
 
-    $json = json_encode(['plan' => [
+    $json = json_encode(['action' => 'plan', 'plan' => [
         ['id' => 'be-1', 'role' => 'backend', 'title' => 'A', 'description' => 'd'],
         ['id' => 'sec-1', 'role' => 'security', 'title' => 'audit', 'description' => 'd', 'depends_on' => ['be-1']],
     ]]);
@@ -105,13 +132,15 @@ it('dispatches a RunAgentTask job per planned task', function (): void {
     $orchestrator = makeOrchestratorWithPmResponse($json);
     $orchestrator->startForTask(makeTaskItem(), returned: false);
 
-    Queue::assertPushed(RunAgentTask::class, 2);
+    // Only the dependency-free task is dispatched immediately; the dependent
+    // task is dispatched by its upstream when it completes.
+    Queue::assertPushed(RunAgentTask::class, 1);
 });
 
 it('logs the PM plan as an agent message for the discussion log', function (): void {
     Queue::fake();
 
-    $json = json_encode(['plan' => [
+    $json = json_encode(['action' => 'plan', 'plan' => [
         ['id' => 'be-1', 'role' => 'backend', 'title' => 'A', 'description' => 'd'],
     ]]);
 
@@ -130,7 +159,7 @@ it('fails fast if the configured pm role is not a ProjectManagerAgent', function
     $registry = new class implements ProviderRegistry {
         public function resolve(?string $driverName = null): LlmDriver
         {
-            return new FakeLlmDriver(responses: ['{"plan":[]}']);
+            return new FakeLlmDriver(responses: ['{"action":"plan","plan":[]}']);
         }
     };
     $factory = new AgentFactory($registry, [
@@ -140,6 +169,8 @@ it('fails fast if the configured pm role is not a ProjectManagerAgent', function
         $factory,
         new ProjectResolver(defaultPath: sys_get_temp_dir(), paths: []),
         new PromptComposer,
+        makeStubTrackerRegistry(),
+        new DependencyChecker,
     );
 
     $orchestrator->startForTask(makeTaskItem(), returned: false);
