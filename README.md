@@ -1,58 +1,167 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# ai-team
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+Multi-agent task runner. Polls a tracker (Jira / Trello / ClickUp) for tasks
+assigned to you, has a PM agent break each task into a plan, dispatches role
+agents (backend / frontend / qa / security) to execute it inside your target
+repo, opens a PR, and moves the issue through the workflow — all on a Laravel
+queue.
 
-## About Laravel
+## How it works
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
-
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
-
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
-
-## Learning Laravel
-
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
-
-In addition, [Laracasts](https://laracasts.com) contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
-
-You can also watch bite-sized lessons with real-world projects on [Laravel Learn](https://laravel.com/learn), where you will be guided through building a Laravel application from scratch while learning PHP fundamentals.
-
-## Agentic Development
-
-Laravel's predictable structure and conventions make it ideal for AI coding agents like Claude Code, Cursor, and GitHub Copilot. Install [Laravel Boost](https://laravel.com/docs/ai) to supercharge your AI workflow:
-
-```bash
-composer require laravel/boost --dev
-
-php artisan boost:install
+```
+Tracker (Jira) ──poll──► TaskPoller ──► Orchestrator ──► PM agent ──► PlanItems
+                                                                       │
+                                                          (per subtask)│
+                                                                       ▼
+                                              RunAgentTask ──► role agent (CLI/API)
+                                                       │           │
+                                                       │           └─ writes files
+                                                       ▼
+                                              FinalizeRun ──► open PR, comment, transition
 ```
 
-Boost provides your agent 15+ tools and skills that help agents build Laravel applications while following best practices.
+Key behaviours:
 
-## Contributing
+- **Returned tasks**: when an issue moves back to To Do, the PM only sees
+  comments added since the previous run.
+- **Clarification pause**: any agent can emit
+  `[NEEDS_CLARIFICATION] … [/NEEDS_CLARIFICATION]`. The worker posts a
+  `[PM]`/`[BE]`/`[FE]`/`[QA]`/`[SEC]` comment to the tracker, marks the run
+  paused, and cascades the pause to siblings. Moving the issue back to To Do
+  resumes the awaiting subtasks; the new comments are surfaced in the prompt.
+- **Status updates**: every transition (To Do → In Progress → Review) and
+  unassign is mirrored as both a tracker comment and a `[ai-team]` log line.
+- **Tracker-agnostic**: orchestration depends on the `TaskTracker` port
+  only. Swap providers by setting `TRACKER` in `.env`.
+- **Driver-agnostic**: agents shell out to `claude` / `gemini` CLIs by
+  default, or use Prism for HTTP-based providers. Mix per role via
+  `AGENT_*_DRIVER` envs.
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+## Project layout
 
-## Code of Conduct
+```
+app/
+  AI/                    LLM drivers (CLI, Prism), provider resolver
+  Agents/                Role enum, AgentFactory, base Agent + role classes
+    Roles/               ProjectManagerAgent, CyberSecurityEngineerAgent
+  Console/Commands/      task:poll command
+  GitHub/                Branch naming, PR opening (shells out to gh)
+  Jira/                  ADF flattener, JQL builder
+  Models/                Run, TaskRun, AgentMessage, SeenTask
+  Orchestration/
+    Orchestrator.php       starts/resumes runs, dispatches workers
+    PromptComposer.php     PM + worker prompt strings
+    DependencyChecker.php  per-subtask "is upstream done?"
+    Jobs/RunAgentTask.php  worker job (one per subtask)
+    Jobs/FinalizeRun.php   finaliser (PR + comments + transition)
+  Providers/             AiTeamServiceProvider (DI bindings)
+  Support/               AiTeamLog (gated logger), ProjectResolver
+  Tasks/
+    Contracts/             TaskTracker, TrackerRegistry ports
+    Trackers/Jira|Trello|ClickUp/  adapters
+    TaskPoller.php         one tick of the poll loop
+    TaskItem.php, TaskComment.php  value objects
+config/
+  agents.php             role definitions + system prompts
+  ai.php                 LLM driver registry
+  trackers.php           tracker registry, status names
+  projects.php           project key → working dir
+database/migrations/     seen_tasks, runs, task_runs, agent_messages
+```
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+## Setup
 
-## Security Vulnerabilities
+```bash
+composer install
+cp .env.example .env
+php artisan key:generate
+php artisan migrate
+```
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+Fill in `.env`:
 
-## License
+```
+# tracker
+TRACKER=jira
+JIRA_BASE_URL=https://<your>.atlassian.net
+JIRA_EMAIL=you@example.com
+JIRA_API_TOKEN=<token>
+JIRA_PROJECT_KEY=KAN
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+# where the agents work
+TARGET_PROJECT_PATH=/abs/path/to/repo
+
+# AI driver (cli or api)
+AI_MODE=cli
+AI_DEFAULT_DRIVER=claude-cli
+CLAUDE_BINARY=claude          # or absolute path
+
+# auth for the github CLI (used for PRs): gh auth login outside this repo
+```
+
+Per-project working dirs (override the default per Jira project key) live in
+`config/projects.php`.
+
+## Run
+
+Two long-running processes:
+
+```bash
+# 1. queue worker (long timeout — agents take minutes)
+php artisan queue:work --timeout=1800
+
+# 2. tracker poller (polls every 5s by default)
+php artisan task:poll
+```
+
+Useful flags:
+
+```bash
+php artisan task:poll --once              # single tick, then exit
+php artisan task:poll --tracker=trello    # override active tracker
+php artisan task:poll --interval=15       # seconds between ticks
+```
+
+## Logs
+
+Structured `[ai-team]` entries land in `storage/logs/laravel.log`. Toggle with
+`AI_TEAM_LOG_ENABLED=false`. Output of each agent is logged on completion,
+truncated to `AI_TEAM_LOG_OUTPUT_MAX` bytes (full output is on `task_runs.output`).
+
+What gets logged:
+
+- `poller picked up task` — new or returned issue dispatched
+- `run starting`, `task transitioned`, `transition comment posted`
+- `PM planning`, `PM produced plan`, `PM delegated subtask`
+- `worker took task`, `worker executing agent`, `worker completed task` (with output)
+- `clarification posted`, `run paused for clarification`, `resuming paused run`
+- `finaliser transitioned issue`, `finaliser unassigned issue`, `run finalised`
+
+## Tuning knobs
+
+| env                     | default | what it does                                               |
+| ----------------------- | ------- | ---------------------------------------------------------- |
+| `AI_TEAM_JOB_TIMEOUT`   | 1800    | per-job worker timeout (seconds)                           |
+| `DB_QUEUE_RETRY_AFTER`  | 1900    | must exceed `AI_TEAM_JOB_TIMEOUT` or jobs requeue mid-run  |
+| `JIRA_HTTP_TIMEOUT`     | 60      | Jira API request timeout; client also retries 3× transient |
+| `AI_TEAM_LOG_OUTPUT_MAX`| 4000    | bytes of agent output kept inline in laravel.log           |
+| `CLAUDE_CLI_TIMEOUT`    | 600     | per-invocation CLI timeout (must be < `AI_TEAM_JOB_TIMEOUT`)|
+
+## Adding a role
+
+1. Add a case to `App\Agents\Role` (and a comment prefix in `commentPrefix()`).
+2. Add a config block in `config/agents.php` under `roles` with a system prompt.
+3. The PM may now plan subtasks for that role — no orchestrator change needed.
+
+## Adding a tracker
+
+1. Implement `App\Tasks\Contracts\TaskTracker` (see `JiraTracker` for shape).
+2. Register it in `config/trackers.php` with its constructor options.
+3. Set `TRACKER=<name>` in `.env`. Done.
+
+## Data model
+
+- `seen_tasks` — per-task fingerprint so we don't re-process an unchanged issue.
+- `runs` — one row per execution; holds the issue payload snapshot, the PM's plan, status, summary, PR url.
+- `task_runs` — one row per subtask in the plan, with `depends_on`, `status`, `output`.
+- `agent_messages` — append-only log of agent outputs and system events per run.
