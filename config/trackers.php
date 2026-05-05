@@ -1,0 +1,76 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Tasks\Trackers\ClickUp\ClickUpTracker;
+use App\Tasks\Trackers\Jira\JiraTracker;
+use App\Tasks\Trackers\Trello\TrelloTracker;
+
+/*
+|--------------------------------------------------------------------------
+| Task tracker registry
+|--------------------------------------------------------------------------
+| The poller resolves the active tracker by name (TRACKER env var) and
+| delegates everything to it. Adding a new tracker = implement
+| TaskTracker, add an entry here, set TRACKER in .env.
+|
+| Each `options` array is passed to the driver via container makeWith,
+| so it must use named parameters that match the driver's constructor.
+*/
+
+return [
+
+    'default' => env('TRACKER', 'jira'),
+
+    'trackers' => [
+
+        'jira' => [
+            'driver'  => JiraTracker::class,
+            'options' => [
+                'baseUrl'     => rtrim((string) env('JIRA_BASE_URL', ''), '/'),
+                'email'       => (string) env('JIRA_EMAIL', ''),
+                'token'       => (string) env('JIRA_API_TOKEN', ''),
+                'projectKey'  => (string) env('JIRA_PROJECT_KEY', ''),
+                'jqlTemplate' => (string) env(
+                    'JIRA_JQL',
+                    'project = {project} AND status = "To Do" AND assignee = currentUser() ORDER BY created DESC'
+                ),
+                'fields' => [
+                    'summary',
+                    'description',
+                    'status',
+                    'priority',
+                    'issuetype',
+                    'assignee',
+                    'comment',
+                    'statuscategorychangedate',
+                    'updated',
+                ],
+                'maxResults' => (int) env('JIRA_MAX_RESULTS', 50),
+                'timeout'    => (int) env('JIRA_HTTP_TIMEOUT', 60),
+            ],
+        ],
+
+        'trello' => [
+            'driver'  => TrelloTracker::class,
+            'options' => [
+                // 'apiKey' => env('TRELLO_API_KEY'),
+                // 'token'  => env('TRELLO_TOKEN'),
+                // 'boardId' => env('TRELLO_BOARD_ID'),
+            ],
+        ],
+
+        'clickup' => [
+            'driver'  => ClickUpTracker::class,
+            'options' => [
+                // 'apiToken' => env('CLICKUP_API_TOKEN'),
+                // 'listId'   => env('CLICKUP_LIST_ID'),
+            ],
+        ],
+    ],
+
+    'statuses' => [
+        'in_progress' => env('TRACKER_STATUS_IN_PROGRESS', 'In Progress'),
+        'review'      => env('TRACKER_STATUS_REVIEW', 'Review'),
+    ],
+];

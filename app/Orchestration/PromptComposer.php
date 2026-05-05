@@ -1,0 +1,187 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Orchestration;
+
+use App\Models\Run;
+use App\Models\TaskRun;
+use App\Tasks\TaskComment;
+use App\Tasks\TaskItem;
+use Carbon\CarbonInterface;
+use DateTimeImmutable;
+use Throwable;
+
+/**
+ * Single source of truth for the prompt each agent sees. Keeping this
+ * out of the agents and the orchestrator gives us one place to evolve
+ * prompt shape and one obvious place to test it.
+ */
+final class PromptComposer
+{
+    /**
+     * Task payload the PM sees. Returned-vs-new framing comes from the
+     * caller checking SeenIssue state before the run starts.
+     *
+     * When `$sinceComments` is set (returned tasks), only comments newer
+     * than that cutoff are shown — reviewer feedback added since the last
+     * run is what the PM should react to. Older comments stay on the
+     * TaskItem (and are persisted on the run's issue_payload) for audit.
+     */
+    public function forProjectManager(
+        TaskItem $item,
+        bool $returned,
+        ?CarbonInterface $sinceComments = null,
+    ): string {
+        $intro = $returned
+            ? "This {$item->tracker} task was previously worked on and has been RETURNED to the open queue. "
+              . 'Reviewer feedback added since the last run is in the comments below — read them and address what is requested.'
+            : "You are picking up a {$item->tracker} task that just entered the open queue.";
+
+        $filtered = $this->commentsSince($item->comments, $sinceComments);
+
+        $cutoffNote = $sinceComments !== null
+            ? sprintf(' (showing %d of %d, newer than %s)', count($filtered), count($item->comments), $sinceComments->toIso8601String())
+            : '';
+
+        $comments = $filtered === []
+            ? '(no new comments)'
+            : implode("\n", array_map(
+                static fn (TaskComment $c): string => "- [{$c->createdAt}] {$c->author}: {$c->body}",
+                $filtered,
+            ));
+
+        return <<<PROMPT
+            {$intro}
+
+            Tracker: {$item->tracker}
+            ID: {$item->id}
+            Type: {$item->type}
+            Priority: {$item->priority}
+            Assignee: {$item->assignee}
+            Title: {$item->title}
+
+            Description:
+            {$item->description}
+
+            Comments (oldest first — reviewer feedback lives here){$cutoffNote}:
+            {$comments}
+            PROMPT;
+    }
+
+    /**
+     * @param  list<TaskComment>  $comments
+     * @return list<TaskComment>
+     */
+    private function commentsSince(array $comments, ?CarbonInterface $cutoff): array
+    {
+        if ($cutoff === null) {
+            return $comments;
+        }
+
+        $cutoffTs = $cutoff->getTimestamp();
+
+        return array_values(array_filter(
+            $comments,
+            static function (TaskComment $c) use ($cutoffTs): bool {
+                if ($c->createdAt === '') {
+                    // Unknown timestamp → include it; better to over-report
+                    // than to miss reviewer feedback.
+                    return true;
+                }
+                try {
+                    return (new DateTimeImmutable($c->createdAt))->getTimestamp() > $cutoffTs;
+                } catch (Throwable) {
+                    return true;
+                }
+            },
+        ));
+    }
+
+    /**
+     * Worker prompt for backend/frontend/qa. Includes the task context,
+     * the worker's specific subtask, and any output from upstream task_runs
+     * the worker depends on so the discussion is real.
+     */
+    public function forWorker(TaskItem $item, Run $run, TaskRun $task): string
+    {
+        $upstream = $this->upstreamSummary($run, $task);
+        $commentsBlock = $this->workerCommentsBlock($item, $task);
+
+        return <<<PROMPT
+            Task: {$item->id} — {$item->title}
+            Working directory: {$run->working_dir}
+
+            Your subtask ({$task->task_id}, role={$task->role}):
+            Title: {$task->title}
+            Description:
+            {$task->description}
+
+            Upstream agent output you can rely on:
+            {$upstream}
+
+            Original task context:
+            {$item->description}
+            {$commentsBlock}
+            PROMPT;
+    }
+
+    /**
+     * If this subtask is being resumed after a clarification request, the
+     * latest comments contain the human's reply — surface them. Otherwise
+     * skip; the PM already digested earlier comments into the description.
+     */
+    private function workerCommentsBlock(TaskItem $item, TaskRun $task): string
+    {
+        if ($task->started_at === null || $item->comments === []) {
+            return '';
+        }
+
+        $cutoff = $task->started_at;
+        $reply = array_values(array_filter(
+            $item->comments,
+            static function (TaskComment $c) use ($cutoff): bool {
+                if ($c->createdAt === '') {
+                    return false;
+                }
+                try {
+                    return (new DateTimeImmutable($c->createdAt))->getTimestamp() > $cutoff->getTimestamp();
+                } catch (Throwable) {
+                    return false;
+                }
+            },
+        ));
+
+        if ($reply === []) {
+            return '';
+        }
+
+        $rendered = implode("\n", array_map(
+            static fn (TaskComment $c): string => "- [{$c->createdAt}] {$c->author}: {$c->body}",
+            $reply,
+        ));
+
+        return "\n\nHuman replies since you last paused (read these — they answer your clarification request):\n{$rendered}";
+    }
+
+    private function upstreamSummary(Run $run, TaskRun $task): string
+    {
+        $deps = $task->depends_on ?? [];
+        if ($deps === []) {
+            return '(no upstream dependencies)';
+        }
+
+        $upstream = $run->tasks()
+            ->whereIn('task_id', $deps)
+            ->orderBy('finished_at')
+            ->get();
+
+        if ($upstream->isEmpty()) {
+            return '(upstream tasks have not produced output yet)';
+        }
+
+        return $upstream
+            ->map(fn (TaskRun $u): string => "## {$u->task_id} ({$u->role}) — {$u->title}\n" . trim((string) $u->output))
+            ->implode("\n\n");
+    }
+}
