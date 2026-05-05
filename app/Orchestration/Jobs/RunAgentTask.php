@@ -100,8 +100,10 @@ final class RunAgentTask implements ShouldQueue
             'started_at' => now(),
         ]);
 
+        $run = $task->run;
+        $this->claimTicket($run, Role::from($task->role), $trackers);
+
         try {
-            $run = $task->run;
             $item = $this->reconstructTaskItem($run);
             $agent = $agents->make($task->role);
 
@@ -160,6 +162,7 @@ final class RunAgentTask implements ShouldQueue
                 'output'        => $this->truncateOutput($renderedOutput),
             ]);
 
+            $this->postCompletionComment($task, $run, $role, $renderedOutput, $trackers);
             $this->dispatchReadyDependents($task, $deps);
         } catch (Throwable $e) {
             $task->update([
@@ -188,6 +191,10 @@ final class RunAgentTask implements ShouldQueue
      * that lists it in `depends_on` and is now fully unblocked. The
      * orchestrator's initial dispatch only sends tasks with no deps, so
      * the rest of the DAG flows from completions like this.
+     *
+     * Assignment is NOT done here. Each worker self-claims the ticket
+     * in handle() the moment it actually starts running, which handles
+     * parallel dispatches correctly without "first wins" guesswork.
      */
     private function dispatchReadyDependents(TaskRun $justFinished, DependencyChecker $deps): void
     {
@@ -214,6 +221,66 @@ final class RunAgentTask implements ShouldQueue
             ]);
 
             self::dispatch($dep->id);
+        }
+    }
+
+    /**
+     * Self-claim: as soon as a worker actually picks up the task, point
+     * the tracker ticket at this agent. Done at pickup time (not at
+     * dispatch time) so the assignee field reflects who is *currently
+     * working*, not who was queued. Best-effort: tracker failures must
+     * not abort the run — if assignment can't be persisted, the agent
+     * still runs.
+     */
+    private function claimTicket(Run $run, Role $worker, TrackerRegistry $trackers): void
+    {
+        $trackerName = (string) data_get($run->issue_payload, 'tracker', 'jira');
+
+        try {
+            $trackers->get($trackerName)->assign($run->issue_key, $worker, $worker);
+            AiTeamLog::info('[ai-team] worker claimed ticket', [
+                'run_id'    => $run->id,
+                'issue_key' => $run->issue_key,
+                'role'      => $worker->value,
+            ]);
+        } catch (Throwable $e) {
+            AiTeamLog::warning(
+                "[ai-team] failed to claim {$run->issue_key} as {$worker->value}: {$e->getMessage()}",
+                ['run_id' => $run->id, 'exception' => $e::class]
+            );
+        }
+    }
+
+    /**
+     * Post the agent's final output as a comment authored by that
+     * agent's tracker account. Best-effort: tracker failures must not
+     * leave the task in an inconsistent state — DB row is already
+     * COMPLETED at this point.
+     */
+    private function postCompletionComment(
+        TaskRun $task,
+        Run $run,
+        Role $role,
+        string $output,
+        TrackerRegistry $trackers,
+    ): void {
+        $prefix = $role->commentPrefix();
+        $body = "{$prefix} Subtask {$task->task_id} ({$task->title}) — done.\n\n{$output}";
+        $trackerName = (string) data_get($run->issue_payload, 'tracker', 'jira');
+
+        try {
+            $trackers->get($trackerName)->addComment($run->issue_key, $body, $role);
+            AiTeamLog::info('[ai-team] completion comment posted', [
+                'run_id'      => $run->id,
+                'issue_key'   => $run->issue_key,
+                'task_run_id' => $task->id,
+                'role'        => $role->value,
+            ]);
+        } catch (Throwable $e) {
+            AiTeamLog::warning(
+                "[ai-team] failed to post completion comment on {$run->issue_key}: {$e->getMessage()}",
+                ['run_id' => $run->id, 'task_run_id' => $task->id, 'exception' => $e::class]
+            );
         }
     }
 
@@ -246,7 +313,7 @@ final class RunAgentTask implements ShouldQueue
 
         try {
             $trackerName = (string) data_get($run->issue_payload, 'tracker', 'jira');
-            $trackers->get($trackerName)->addComment($run->issue_key, $body);
+            $trackers->get($trackerName)->addComment($run->issue_key, $body, $role);
             AiTeamLog::info('[ai-team] clarification posted', [
                 'run_id'      => $run->id,
                 'issue_key'   => $run->issue_key,

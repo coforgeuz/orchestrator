@@ -73,6 +73,36 @@ it('builds a worker prompt with subtask details and no-deps placeholder', functi
     expect($prompt)->toContain('(no upstream dependencies)');
 });
 
+it('includes a team-status block listing every sibling and marks the current subtask', function (): void {
+    $run = Run::create(['issue_key' => 'TODO-1', 'working_dir' => '/tmp']);
+    TaskRun::create([
+        'run_id'      => $run->id,
+        'task_id'     => 'be-1',
+        'role'        => 'backend',
+        'title'       => 'API',
+        'description' => 'do',
+        'depends_on'  => [],
+        'status'      => TaskRun::STATUS_COMPLETED,
+        'output'      => 'done',
+        'finished_at' => now()->subMinute(),
+    ]);
+    $fe = TaskRun::create([
+        'run_id'      => $run->id,
+        'task_id'     => 'fe-1',
+        'role'        => 'frontend',
+        'title'       => 'UI',
+        'description' => 'do',
+        'depends_on'  => ['be-1'],
+        'status'      => TaskRun::STATUS_PENDING,
+    ]);
+
+    $prompt = $this->composer->forWorker($this->item, $run, $fe);
+
+    expect($prompt)->toContain('Team status');
+    expect($prompt)->toContain('- be-1 (backend): completed');
+    expect($prompt)->toContain('- fe-1 (frontend): pending  ← you are here');
+});
+
 it('inlines completed upstream output for a worker prompt', function (): void {
     $run = Run::create(['issue_key' => 'TODO-1', 'working_dir' => '/tmp']);
     TaskRun::create([

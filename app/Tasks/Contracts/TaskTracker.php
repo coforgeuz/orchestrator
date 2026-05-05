@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Tasks\Contracts;
 
+use App\Agents\Role;
 use App\Tasks\TaskItem;
 
 /**
@@ -19,7 +20,11 @@ use App\Tasks\TaskItem;
  *                         from the task's current state
  *  - transition         : move a task to a status by display name
  *                         (case-insensitive)
- *  - addComment         : append a plain-text comment
+ *  - addComment         : append a plain-text comment, optionally as a
+ *                         specific agent role (so the comment shows up
+ *                         under that agent's tracker account)
+ *  - assign             : hand the task off to a specific agent role
+ *                         (the next agent in the DAG)
  *  - unassign           : clear the assignee on the task
  */
 interface TaskTracker
@@ -38,7 +43,23 @@ interface TaskTracker
 
     public function transition(string $taskId, string $targetStatusName): void;
 
-    public function addComment(string $taskId, string $body): void;
+    /**
+     * Post a comment. If $author is provided and the tracker has
+     * credentials configured for that role, the comment is posted as
+     * that agent's tracker account; otherwise it falls back to the
+     * service account.
+     */
+    public function addComment(string $taskId, string $body, ?Role $author = null): void;
+
+    /**
+     * Assign the task to $assignee. When $author is provided, the API
+     * call is made from that agent's tracker account so the activity
+     * log shows them as the assigner; otherwise the service account
+     * is used. Trackers that don't have an identity configured for
+     * $assignee should log and skip rather than throw — assignment
+     * is best-effort and must never break the run.
+     */
+    public function assign(string $taskId, Role $assignee, ?Role $author = null): void;
 
     public function unassign(string $taskId): void;
 }

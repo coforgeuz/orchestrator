@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Agents\Role;
 use App\Models\Run;
 use App\Models\SeenTask;
 use App\Orchestration\Contracts\TaskOrchestrator;
@@ -16,7 +17,8 @@ class FakeTracker implements TaskTracker
     public function searchOpenTasks(): array { return $this->tasks; }
     public function getTransitions(string $taskId): array { return []; }
     public function transition(string $taskId, string $targetStatusName): void {}
-    public function addComment(string $taskId, string $body): void {}
+    public function addComment(string $taskId, string $body, ?Role $author = null): void {}
+    public function assign(string $taskId, Role $assignee, ?Role $author = null): void {}
     public function unassign(string $taskId): void {}
 }
 

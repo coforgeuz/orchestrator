@@ -30,6 +30,7 @@ return [
                 'baseUrl'     => rtrim((string) env('JIRA_BASE_URL', ''), '/'),
                 'email'       => (string) env('JIRA_EMAIL', ''),
                 'token'       => (string) env('JIRA_API_TOKEN', ''),
+                'accountId'   => (string) env('JIRA_ACCOUNT_ID', ''),
                 'projectKey'  => (string) env('JIRA_PROJECT_KEY', ''),
                 // Highest-priority first, then oldest within the same priority
                 // bucket so creeping low-priority work doesn't starve fresh
@@ -58,6 +59,38 @@ return [
                 ],
                 'maxResults' => (int) env('JIRA_MAX_RESULTS', 50),
                 'timeout'    => (int) env('JIRA_HTTP_TIMEOUT', 60),
+                // Per-agent Jira identities. Keyed by Role->value. When a
+                // role has email+token set, comments authored by that
+                // agent are posted as that user; the accountId is used
+                // by the assignee endpoint when handing the ticket off.
+                // Missing/blank rows fall back to the service account.
+                'identities' => [
+                    'pm' => [
+                        'email'     => (string) env('JIRA_PM_EMAIL', ''),
+                        'token'     => (string) env('JIRA_PM_API_TOKEN', ''),
+                        'accountId' => (string) env('JIRA_PM_ACCOUNT_ID', ''),
+                    ],
+                    'backend' => [
+                        'email'     => (string) env('JIRA_BACKEND_EMAIL', ''),
+                        'token'     => (string) env('JIRA_BACKEND_API_TOKEN', ''),
+                        'accountId' => (string) env('JIRA_BACKEND_ACCOUNT_ID', ''),
+                    ],
+                    'frontend' => [
+                        'email'     => (string) env('JIRA_FRONTEND_EMAIL', ''),
+                        'token'     => (string) env('JIRA_FRONTEND_API_TOKEN', ''),
+                        'accountId' => (string) env('JIRA_FRONTEND_ACCOUNT_ID', ''),
+                    ],
+                    'qa' => [
+                        'email'     => (string) env('JIRA_QA_EMAIL', ''),
+                        'token'     => (string) env('JIRA_QA_API_TOKEN', ''),
+                        'accountId' => (string) env('JIRA_QA_ACCOUNT_ID', ''),
+                    ],
+                    'security' => [
+                        'email'     => (string) env('JIRA_SECURITY_EMAIL', ''),
+                        'token'     => (string) env('JIRA_SECURITY_API_TOKEN', ''),
+                        'accountId' => (string) env('JIRA_SECURITY_ACCOUNT_ID', ''),
+                    ],
+                ],
             ],
         ],
 

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Orchestration\Jobs;
 
+use App\Agents\Role;
 use App\GitHub\GitHubService;
 use App\Models\AgentMessage;
 use App\Models\Run;
@@ -55,21 +56,12 @@ final class FinalizeRun implements ShouldQueue
             ])->all(),
         ]);
 
+        // Each agent posts its own completion comment in RunAgentTask,
+        // so the finaliser no longer aggregates them into one summary
+        // on the ticket. We still build a summary for the PR body so
+        // reviewers see the per-agent rundown in one place there.
         $summary = $this->summarise($run);
         $reviewStatus = (string) config('trackers.statuses.review', 'Review');
-
-        try {
-            $tracker->addComment($run->issue_key, $summary);
-            AiTeamLog::info('[ai-team] finaliser posted summary comment', [
-                'run_id'    => $run->id,
-                'issue_key' => $run->issue_key,
-            ]);
-        } catch (Throwable $e) {
-            AiTeamLog::warning("[ai-team] failed to post summary on {$run->issue_key}: {$e->getMessage()}", [
-                'run_id'    => $run->id,
-                'exception' => $e::class,
-            ]);
-        }
 
         $prUrl = null;
         try {
@@ -93,7 +85,7 @@ final class FinalizeRun implements ShouldQueue
 
         if ($prUrl !== null) {
             try {
-                $tracker->addComment($run->issue_key, "PR opened: {$prUrl}");
+                $tracker->addComment($run->issue_key, "PR opened: {$prUrl}", Role::ProjectManager);
             } catch (Throwable $e) {
                 AiTeamLog::warning("[ai-team] failed to post PR URL to {$run->issue_key}: {$e->getMessage()}", [
                     'run_id'    => $run->id,
@@ -113,7 +105,8 @@ final class FinalizeRun implements ShouldQueue
             try {
                 $tracker->addComment(
                     $run->issue_key,
-                    "ai-team finished the run and moved this task to {$reviewStatus}."
+                    "ai-team finished the run and moved this task to {$reviewStatus}.",
+                    Role::ProjectManager,
                 );
                 AiTeamLog::info('[ai-team] transition comment posted', [
                     'run_id'    => $run->id,
@@ -141,7 +134,7 @@ final class FinalizeRun implements ShouldQueue
             ]);
 
             try {
-                $tracker->addComment($run->issue_key, 'ai-team cleared the assignee.');
+                $tracker->addComment($run->issue_key, 'ai-team cleared the assignee.', Role::ProjectManager);
             } catch (Throwable $e) {
                 AiTeamLog::warning(
                     "[ai-team] failed to post unassign comment on {$run->issue_key}: {$e->getMessage()}",

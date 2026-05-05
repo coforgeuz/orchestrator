@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace App\Tasks\Trackers\Jira;
 
+use App\Agents\Role;
 use App\Jira\AdfFlattener;
 use App\Jira\JqlBuilder;
+use App\Support\AiTeamLog;
 use App\Tasks\Contracts\TaskTracker;
 use App\Tasks\TaskComment;
 use App\Tasks\TaskItem;
@@ -26,6 +28,10 @@ final class JiraTracker implements TaskTracker
      * @param  list<string>  $fields
      * @param  list<string>  $minPriorities  case-insensitive Jira priority
      *                                       names to keep; [] = accept all.
+     * @param  array<string, array{email?: string, token?: string, accountId?: string}>  $identities
+     *         Per-role Jira credentials keyed by Role->value. Used by
+     *         addComment() and assign() to route per-agent identity.
+     *         Missing/blank entries fall back to the service account.
      */
     public function __construct(
         private readonly AdfFlattener $adf,
@@ -39,6 +45,8 @@ final class JiraTracker implements TaskTracker
         private readonly int $maxResults,
         private readonly int $timeout,
         private readonly array $minPriorities = [],
+        private readonly array $identities = [],
+        private readonly string $accountId = '',
     ) {}
 
     public function name(): string
@@ -174,9 +182,9 @@ final class JiraTracker implements TaskTracker
         return null;
     }
 
-    public function addComment(string $taskId, string $body): void
+    public function addComment(string $taskId, string $body, ?Role $author = null): void
     {
-        $this->client()
+        $this->client($author)
             ->post($this->baseUrl . "/rest/api/3/issue/{$taskId}/comment", [
                 'body' => [
                     'type'    => 'doc',
@@ -186,6 +194,40 @@ final class JiraTracker implements TaskTracker
                         'content' => [['type' => 'text', 'text' => $body]],
                     ]],
                 ],
+            ])
+            ->throw();
+    }
+
+    /**
+     * Assign the issue to $assignee. The API call is made through
+     * $author's client when configured (so Jira shows that agent as
+     * the assigner in the activity log); otherwise it falls back to
+     * the service account. Logs and skips when no accountId is
+     * configured for $assignee — assignment is best-effort.
+     */
+    public function assign(string $taskId, Role $assignee, ?Role $author = null): void
+    {
+        $roleAccountId = trim((string) ($this->identities[$assignee->value]['accountId'] ?? ''));
+        $accountId = $roleAccountId !== '' ? $roleAccountId : trim($this->accountId);
+
+        if ($accountId === '') {
+            AiTeamLog::warning('[ai-team] jira assign skipped (no accountId configured)', [
+                'issue_key' => $taskId,
+                'assignee'  => $assignee->value,
+            ]);
+            return;
+        }
+
+        if ($roleAccountId === '') {
+            AiTeamLog::info('[ai-team] jira assign falling back to service accountId', [
+                'issue_key' => $taskId,
+                'assignee'  => $assignee->value,
+            ]);
+        }
+
+        $this->client($author)
+            ->put($this->baseUrl . "/rest/api/3/issue/{$taskId}/assignee", [
+                'accountId' => $accountId,
             ])
             ->throw();
     }
@@ -231,9 +273,18 @@ final class JiraTracker implements TaskTracker
         );
     }
 
-    private function client(): PendingRequest
+    /**
+     * Resolve the HTTP client for this call. When $author is provided
+     * and that role has email+token configured, basic-auth uses that
+     * agent's credentials so the comment posts under their Jira
+     * account. Otherwise we fall back to the service account (search,
+     * transitions, unassign, and any role missing an identity).
+     */
+    private function client(?Role $author = null): PendingRequest
     {
-        return Http::withBasicAuth($this->email, $this->token)
+        [$email, $token] = $this->resolveCredentials($author);
+
+        return Http::withBasicAuth($email, $token)
             ->acceptJson()
             ->asJson()
             ->connectTimeout(10)
@@ -250,5 +301,25 @@ final class JiraTracker implements TaskTracker
                 }
                 return false;
             }, throw: false);
+    }
+
+    /**
+     * @return array{0: string, 1: string} [email, token]
+     */
+    private function resolveCredentials(?Role $author): array
+    {
+        if ($author === null) {
+            return [$this->email, $this->token];
+        }
+
+        $identity = $this->identities[$author->value] ?? null;
+        $email = trim((string) ($identity['email'] ?? ''));
+        $token = trim((string) ($identity['token'] ?? ''));
+
+        if ($email === '' || $token === '') {
+            return [$this->email, $this->token];
+        }
+
+        return [$email, $token];
     }
 }

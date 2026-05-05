@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Orchestration;
 
 use App\Agents\AgentFactory;
+use App\Agents\Role;
 use App\Agents\Roles\ProjectManagerAgent;
 use App\Models\AgentMessage;
 use App\Models\Run;
@@ -85,7 +86,8 @@ final class Orchestrator implements TaskOrchestrator
             try {
                 $tracker->addComment(
                     $task->id,
-                    "ai-team picked up this task and moved it to {$inProgress}."
+                    "ai-team picked up this task and moved it to {$inProgress}.",
+                    Role::ProjectManager,
                 );
                 AiTeamLog::info('[ai-team] transition comment posted', [
                     'issue_key' => $task->id,
@@ -94,6 +96,20 @@ final class Orchestrator implements TaskOrchestrator
             } catch (Throwable $e) {
                 AiTeamLog::warning(
                     "[ai-team] failed to post {$inProgress} comment on {$task->id}: {$e->getMessage()}",
+                    ['issue_key' => $task->id, 'exception' => $e::class]
+                );
+            }
+
+            // PM owns intake — assign so the Jira UI reflects who's
+            // currently responsible. Best-effort: ignore failures.
+            try {
+                $tracker->assign($task->id, Role::ProjectManager, Role::ProjectManager);
+                AiTeamLog::info('[ai-team] intake assigned to pm', [
+                    'issue_key' => $task->id,
+                ]);
+            } catch (Throwable $e) {
+                AiTeamLog::warning(
+                    "[ai-team] failed to assign {$task->id} to pm: {$e->getMessage()}",
                     ['issue_key' => $task->id, 'exception' => $e::class]
                 );
             }
@@ -236,7 +252,8 @@ final class Orchestrator implements TaskOrchestrator
             $tracker->transition($task->id, $inProgress);
             $tracker->addComment(
                 $task->id,
-                "ai-team resuming this task after clarification — moved to {$inProgress}."
+                "ai-team resuming this task after clarification — moved to {$inProgress}.",
+                Role::ProjectManager,
             );
             AiTeamLog::info('[ai-team] resume transition + comment posted', [
                 'issue_key' => $task->id,
@@ -308,7 +325,7 @@ final class Orchestrator implements TaskOrchestrator
               . 'Reply on this task and move it back to To Do to resume.';
 
         try {
-            $tracker->addComment($task->id, $body);
+            $tracker->addComment($task->id, $body, Role::ProjectManager);
             AiTeamLog::info('[ai-team] PM clarification posted', [
                 'run_id'    => $run->id,
                 'issue_key' => $task->id,

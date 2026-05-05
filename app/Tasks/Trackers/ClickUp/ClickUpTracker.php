@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Tasks\Trackers\ClickUp;
 
+use App\Agents\Role;
 use App\Tasks\Contracts\TaskTracker;
 use RuntimeException;
 
@@ -44,7 +45,12 @@ final class ClickUpTracker implements TaskTracker
         throw new RuntimeException('ClickUpTracker is not implemented yet.');
     }
 
-    public function addComment(string $taskId, string $body): void
+    public function addComment(string $taskId, string $body, ?Role $author = null): void
+    {
+        throw new RuntimeException('ClickUpTracker is not implemented yet.');
+    }
+
+    public function assign(string $taskId, Role $assignee, ?Role $author = null): void
     {
         throw new RuntimeException('ClickUpTracker is not implemented yet.');
     }

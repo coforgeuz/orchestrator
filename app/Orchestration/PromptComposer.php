@@ -105,12 +105,16 @@ final class PromptComposer
      */
     public function forWorker(TaskItem $item, Run $run, TaskRun $task): string
     {
+        $teamStatus = $this->teamStatus($run, $task);
         $upstream = $this->upstreamSummary($run, $task);
         $commentsBlock = $this->workerCommentsBlock($item, $task);
 
         return <<<PROMPT
             Task: {$item->id} — {$item->title}
             Working directory: {$run->working_dir}
+
+            Team status (so you know where you sit in the run):
+            {$teamStatus}
 
             Your subtask ({$task->task_id}, role={$task->role}):
             Title: {$task->title}
@@ -124,6 +128,32 @@ final class PromptComposer
             {$item->description}
             {$commentsBlock}
             PROMPT;
+    }
+
+    /**
+     * One-line-per-sibling status block, e.g.
+     *   - be-1 (backend): completed
+     *   - fe-1 (frontend): running
+     *   - qa-1 (qa): pending  ← you are here
+     * Cheap situational awareness without dumping sibling outputs into
+     * the prompt — full outputs only flow in via depends_on.
+     */
+    private function teamStatus(Run $run, TaskRun $current): string
+    {
+        $siblings = $run->tasks()
+            ->orderBy('id')
+            ->get();
+
+        if ($siblings->isEmpty()) {
+            return '(no other subtasks in this run)';
+        }
+
+        return $siblings
+            ->map(static function (TaskRun $t) use ($current): string {
+                $marker = $t->id === $current->id ? '  ← you are here' : '';
+                return "- {$t->task_id} ({$t->role}): {$t->status}{$marker}";
+            })
+            ->implode("\n");
     }
 
     /**
