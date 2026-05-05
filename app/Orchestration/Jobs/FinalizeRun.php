@@ -8,13 +8,13 @@ use App\GitHub\GitHubService;
 use App\Models\AgentMessage;
 use App\Models\Run;
 use App\Models\TaskRun;
+use App\Support\AiTeamLog;
 use App\Tasks\Contracts\TrackerRegistry;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
-use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /**
@@ -34,19 +34,41 @@ final class FinalizeRun implements ShouldQueue
         $run = Run::with('tasks')->find($this->runId);
 
         if ($run === null || $run->status === Run::STATUS_COMPLETED) {
+            AiTeamLog::debug('[ai-team] finaliser skip (missing or already completed)', [
+                'run_id' => $this->runId,
+                'status' => $run?->status,
+            ]);
             return;
         }
 
         $trackerName = (string) data_get($run->issue_payload, 'tracker', 'jira');
         $tracker = $trackers->get($trackerName);
 
+        AiTeamLog::info('[ai-team] finaliser begin', [
+            'run_id'    => $run->id,
+            'issue_key' => $run->issue_key,
+            'tracker'   => $trackerName,
+            'tasks'     => $run->tasks->map(static fn (TaskRun $t): array => [
+                'task_id' => $t->task_id,
+                'role'    => $t->role,
+                'status'  => $t->status,
+            ])->all(),
+        ]);
+
         $summary = $this->summarise($run);
         $reviewStatus = (string) config('trackers.statuses.review', 'Review');
 
         try {
             $tracker->addComment($run->issue_key, $summary);
+            AiTeamLog::info('[ai-team] finaliser posted summary comment', [
+                'run_id'    => $run->id,
+                'issue_key' => $run->issue_key,
+            ]);
         } catch (Throwable $e) {
-            Log::warning("Failed to post summary on {$run->issue_key}: {$e->getMessage()}");
+            AiTeamLog::warning("[ai-team] failed to post summary on {$run->issue_key}: {$e->getMessage()}", [
+                'run_id'    => $run->id,
+                'exception' => $e::class,
+            ]);
         }
 
         $prUrl = null;
@@ -57,22 +79,41 @@ final class FinalizeRun implements ShouldQueue
                 title: "{$run->issue_key}: " . $this->primaryTitle($run),
                 body: $summary,
             );
+            AiTeamLog::info('[ai-team] finaliser opened PR', [
+                'run_id'    => $run->id,
+                'issue_key' => $run->issue_key,
+                'pr_url'    => $prUrl,
+            ]);
         } catch (Throwable $e) {
-            Log::warning("Failed to open PR for {$run->issue_key}: {$e->getMessage()}");
+            AiTeamLog::warning("[ai-team] failed to open PR for {$run->issue_key}: {$e->getMessage()}", [
+                'run_id'    => $run->id,
+                'exception' => $e::class,
+            ]);
         }
 
         if ($prUrl !== null) {
             try {
                 $tracker->addComment($run->issue_key, "PR opened: {$prUrl}");
             } catch (Throwable $e) {
-                Log::warning("Failed to post PR URL to {$run->issue_key}: {$e->getMessage()}");
+                AiTeamLog::warning("[ai-team] failed to post PR URL to {$run->issue_key}: {$e->getMessage()}", [
+                    'run_id'    => $run->id,
+                    'exception' => $e::class,
+                ]);
             }
         }
 
         try {
             $tracker->transition($run->issue_key, $reviewStatus);
+            AiTeamLog::info('[ai-team] finaliser transitioned issue', [
+                'run_id'    => $run->id,
+                'issue_key' => $run->issue_key,
+                'to_status' => $reviewStatus,
+            ]);
         } catch (Throwable $e) {
-            Log::warning("Failed to transition {$run->issue_key} to {$reviewStatus}: {$e->getMessage()}");
+            AiTeamLog::warning("[ai-team] failed to transition {$run->issue_key} to {$reviewStatus}: {$e->getMessage()}", [
+                'run_id'    => $run->id,
+                'exception' => $e::class,
+            ]);
         }
 
         $run->update([
@@ -85,6 +126,12 @@ final class FinalizeRun implements ShouldQueue
             'run_id' => $run->id,
             'author' => 'system',
             'body'   => "Run finalised. PR: " . ($prUrl ?? 'none'),
+        ]);
+
+        AiTeamLog::info('[ai-team] run finalised', [
+            'run_id'    => $run->id,
+            'issue_key' => $run->issue_key,
+            'pr_url'    => $prUrl,
         ]);
     }
 

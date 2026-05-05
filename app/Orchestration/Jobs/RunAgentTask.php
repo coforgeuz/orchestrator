@@ -10,6 +10,7 @@ use App\Models\Run;
 use App\Models\TaskRun;
 use App\Orchestration\DependencyChecker;
 use App\Orchestration\PromptComposer;
+use App\Support\AiTeamLog;
 use App\Tasks\TaskComment;
 use App\Tasks\TaskItem;
 use Illuminate\Bus\Queueable;
@@ -43,13 +44,33 @@ final class RunAgentTask implements ShouldQueue
         $task = TaskRun::find($this->taskRunId);
 
         if ($task === null || $task->status !== TaskRun::STATUS_PENDING) {
-            return; // already running, completed, or deleted
+            AiTeamLog::debug('[ai-team] worker skip (not pending)', [
+                'task_run_id' => $this->taskRunId,
+                'status'      => $task?->status,
+            ]);
+            return;
         }
 
         if (! $deps->isReady($task)) {
-            $this->release(5); // come back when upstream might be done
+            AiTeamLog::debug('[ai-team] worker waiting on dependencies', [
+                'run_id'      => $task->run_id,
+                'task_run_id' => $task->id,
+                'task_id'     => $task->task_id,
+                'role'        => $task->role,
+                'depends_on'  => $task->depends_on,
+            ]);
+            $this->release(5);
             return;
         }
+
+        AiTeamLog::info('[ai-team] worker took task', [
+            'run_id'      => $task->run_id,
+            'issue_key'   => $task->run->issue_key,
+            'task_run_id' => $task->id,
+            'task_id'     => $task->task_id,
+            'role'        => $task->role,
+            'title'       => $task->title,
+        ]);
 
         $task->update([
             'status'     => TaskRun::STATUS_RUNNING,
@@ -60,6 +81,16 @@ final class RunAgentTask implements ShouldQueue
             $run = $task->run;
             $item = $this->reconstructTaskItem($run);
             $agent = $agents->make($task->role);
+
+            AiTeamLog::info('[ai-team] worker executing agent', [
+                'run_id'      => $run->id,
+                'task_run_id' => $task->id,
+                'task_id'     => $task->task_id,
+                'role'        => $task->role,
+                'driver'      => $agent->driverName(),
+                'working_dir' => $run->working_dir,
+            ]);
+
             $output = $agent->execute(
                 userPrompt: $composer->forWorker($item, $run, $task),
                 workingDirectory: $run->working_dir,
@@ -77,13 +108,34 @@ final class RunAgentTask implements ShouldQueue
                 'output'      => $output,
                 'finished_at' => now(),
             ]);
+
+            AiTeamLog::info('[ai-team] worker completed task', [
+                'run_id'        => $run->id,
+                'task_run_id'   => $task->id,
+                'task_id'       => $task->task_id,
+                'role'          => $task->role,
+                'output_length' => strlen($output),
+                'duration_ms'   => $task->started_at
+                    ? (int) (now()->diffInMilliseconds($task->started_at))
+                    : null,
+            ]);
         } catch (Throwable $e) {
             $task->update([
                 'status'      => TaskRun::STATUS_FAILED,
                 'output'      => '[' . $e::class . '] ' . $e->getMessage(),
                 'finished_at' => now(),
             ]);
-            throw $e; // let the queue mark the job failed
+
+            AiTeamLog::error('[ai-team] worker failed task', [
+                'run_id'      => $task->run_id,
+                'task_run_id' => $task->id,
+                'task_id'     => $task->task_id,
+                'role'        => $task->role,
+                'exception'   => $e::class,
+                'message'     => $e->getMessage(),
+            ]);
+
+            throw $e;
         }
 
         $this->maybeFinalise($task->run);
@@ -96,6 +148,10 @@ final class RunAgentTask implements ShouldQueue
             ->exists();
 
         if (! $remaining) {
+            AiTeamLog::info('[ai-team] all subtasks done, dispatching finaliser', [
+                'run_id'    => $run->id,
+                'issue_key' => $run->issue_key,
+            ]);
             FinalizeRun::dispatch($run->id);
         }
     }

@@ -11,6 +11,7 @@ use App\Models\Run;
 use App\Models\TaskRun;
 use App\Orchestration\Contracts\TaskOrchestrator;
 use App\Orchestration\Jobs\RunAgentTask;
+use App\Support\AiTeamLog;
 use App\Support\ProjectResolver;
 use App\Tasks\TaskItem;
 use Illuminate\Support\Facades\DB;
@@ -34,6 +35,15 @@ final class Orchestrator implements TaskOrchestrator
     public function startForTask(TaskItem $task, bool $returned): Run
     {
         $workingDir = $this->projects->resolve($task->projectId);
+
+        AiTeamLog::info('[ai-team] run starting', [
+            'tracker'     => $task->tracker,
+            'issue_key'   => $task->id,
+            'project_id'  => $task->projectId,
+            'title'       => $task->title,
+            'returned'    => $returned,
+            'working_dir' => $workingDir,
+        ]);
 
         $run = Run::create([
             'issue_key'     => $task->id,
@@ -64,10 +74,31 @@ final class Orchestrator implements TaskOrchestrator
             throw new RuntimeException('Configured pm role must extend ProjectManagerAgent.');
         }
 
+        AiTeamLog::info('[ai-team] PM planning', [
+            'run_id'    => $run->id,
+            'issue_key' => $task->id,
+            'driver'    => $pm->driverName(),
+        ]);
+
         $items = $pm->plan(
             $this->prompts->forProjectManager($task, $returned),
             $workingDir,
         );
+
+        AiTeamLog::info('[ai-team] PM produced plan', [
+            'run_id'     => $run->id,
+            'issue_key'  => $task->id,
+            'task_count' => count($items),
+            'tasks'      => array_map(
+                static fn ($i): array => [
+                    'task_id'    => $i->id,
+                    'role'       => $i->role,
+                    'title'      => $i->title,
+                    'depends_on' => $i->dependsOn,
+                ],
+                $items,
+            ),
+        ]);
 
         DB::transaction(function () use ($run, $items): void {
             $run->update(['plan' => array_map(static fn ($i) => $i->toArray(), $items)]);
@@ -90,8 +121,18 @@ final class Orchestrator implements TaskOrchestrator
             ]);
         });
 
-        foreach ($run->tasks()->get() as $task) {
-            RunAgentTask::dispatch($task->id);
+        foreach ($run->tasks()->get() as $taskRun) {
+            AiTeamLog::info('[ai-team] PM delegated subtask', [
+                'run_id'      => $run->id,
+                'issue_key'   => $run->issue_key,
+                'task_run_id' => $taskRun->id,
+                'task_id'     => $taskRun->task_id,
+                'role'        => $taskRun->role,
+                'title'       => $taskRun->title,
+                'depends_on'  => $taskRun->depends_on,
+            ]);
+
+            RunAgentTask::dispatch($taskRun->id);
         }
 
         return $run->refresh();

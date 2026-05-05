@@ -17,6 +17,13 @@ declare(strict_types=1);
 
 return [
 
+    /*
+    | Toggle structured `[ai-team]` debug logging across the orchestration
+    | flow (poller, PM planning, worker delegation, finaliser). Disable in
+    | production if the volume is noisy. Reads AI_TEAM_LOG_ENABLED.
+    */
+    'logging_enabled' => (bool) env('AI_TEAM_LOG_ENABLED', true),
+
     'roles' => [
 
         App\Agents\Role::ProjectManager->value => [
