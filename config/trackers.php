@@ -31,10 +31,20 @@ return [
                 'email'       => (string) env('JIRA_EMAIL', ''),
                 'token'       => (string) env('JIRA_API_TOKEN', ''),
                 'projectKey'  => (string) env('JIRA_PROJECT_KEY', ''),
+                // Highest-priority first, then oldest within the same priority
+                // bucket so creeping low-priority work doesn't starve fresh
+                // High/Highest tickets. Override by setting JIRA_JQL.
                 'jqlTemplate' => (string) env(
                     'JIRA_JQL',
-                    'project = {project} AND status = "To Do" AND assignee = currentUser() ORDER BY created DESC'
+                    'project = {project} AND status = "To Do" AND assignee = currentUser() ORDER BY priority DESC, created ASC'
                 ),
+                // Optional inclusive minimum priority. Comma-separated list of
+                // Jira priority names that the poller will accept; e.g.
+                // "Highest,High,Medium" drops Low/Lowest. Empty = no filter.
+                'minPriorities' => array_values(array_filter(array_map(
+                    'trim',
+                    explode(',', (string) env('JIRA_MIN_PRIORITIES', ''))
+                ))),
                 'fields' => [
                     'summary',
                     'description',

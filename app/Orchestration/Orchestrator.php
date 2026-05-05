@@ -33,6 +33,7 @@ final class Orchestrator implements TaskOrchestrator
         private readonly ProjectResolver $projects,
         private readonly PromptComposer $prompts,
         private readonly TrackerRegistry $trackers,
+        private readonly DependencyChecker $deps,
     ) {}
 
     public function startForTask(TaskItem $task, bool $returned): Run
@@ -138,10 +139,16 @@ final class Orchestrator implements TaskOrchestrator
             'driver'    => $pm->driverName(),
         ]);
 
-        $items = $pm->plan(
+        $planResult = $pm->plan(
             $this->prompts->forProjectManager($task, $returned, $sinceComments),
             $workingDir,
         );
+
+        if ($planResult->needsClarification) {
+            return $this->pausePmForClarification($run, $task, $planResult->question ?? '');
+        }
+
+        $items = $planResult->plan;
 
         AiTeamLog::info('[ai-team] PM produced plan', [
             'run_id'     => $run->id,
@@ -190,7 +197,13 @@ final class Orchestrator implements TaskOrchestrator
                 'depends_on'  => $taskRun->depends_on,
             ]);
 
-            RunAgentTask::dispatch($taskRun->id);
+            // Trigger-based dispatch: only kick tasks whose deps are
+            // satisfied right now. Each completing worker will dispatch
+            // its own dependents. This avoids the release-and-retry loop
+            // burning through $tries while upstream agents take minutes.
+            if ($this->deps->isReady($taskRun)) {
+                RunAgentTask::dispatch($taskRun->id);
+            }
         }
 
         return $run->refresh();
@@ -216,16 +229,6 @@ final class Orchestrator implements TaskOrchestrator
             'working_dir'   => $workingDir,
         ]);
 
-        $awaiting = $run->tasks()
-            ->where('status', TaskRun::STATUS_AWAITING_CLARIFICATION)
-            ->get();
-
-        AiTeamLog::info('[ai-team] resuming paused run', [
-            'run_id'         => $run->id,
-            'issue_key'      => $run->issue_key,
-            'awaiting_count' => $awaiting->count(),
-        ]);
-
         $tracker = $this->trackers->get($task->tracker);
         $inProgress = (string) config('trackers.statuses.in_progress', 'In Progress');
 
@@ -246,12 +249,44 @@ final class Orchestrator implements TaskOrchestrator
             ]);
         }
 
+        // PM-paused: no task_runs yet → re-run the PM with the new comments.
+        if ($run->tasks()->count() === 0) {
+            AiTeamLog::info('[ai-team] resuming PM after clarification', [
+                'run_id'    => $run->id,
+                'issue_key' => $run->issue_key,
+            ]);
+            return $this->planAndDispatch($run, $task, $workingDir, returned: true);
+        }
+
+        $awaiting = $run->tasks()
+            ->where('status', TaskRun::STATUS_AWAITING_CLARIFICATION)
+            ->get();
+
+        AiTeamLog::info('[ai-team] resuming paused run', [
+            'run_id'         => $run->id,
+            'issue_key'      => $run->issue_key,
+            'awaiting_count' => $awaiting->count(),
+        ]);
+
+        // Two passes so isReady() sees the post-reset state for every task.
         foreach ($awaiting as $taskRun) {
             $taskRun->update([
                 'status'      => TaskRun::STATUS_PENDING,
                 'started_at'  => null,
                 'finished_at' => null,
             ]);
+        }
+
+        foreach ($awaiting->fresh() as $taskRun) {
+            if (! $this->deps->isReady($taskRun)) {
+                AiTeamLog::debug('[ai-team] resume waiting for upstream', [
+                    'run_id'      => $run->id,
+                    'task_run_id' => $taskRun->id,
+                    'task_id'     => $taskRun->task_id,
+                    'depends_on'  => $taskRun->depends_on,
+                ]);
+                continue;
+            }
 
             AiTeamLog::info('[ai-team] re-dispatching awaiting subtask', [
                 'run_id'      => $run->id,
@@ -261,6 +296,104 @@ final class Orchestrator implements TaskOrchestrator
             ]);
 
             RunAgentTask::dispatch($taskRun->id);
+        }
+
+        return $run->refresh();
+    }
+
+    private function pausePmForClarification(Run $run, TaskItem $task, string $question): Run
+    {
+        $tracker = $this->trackers->get($task->tracker);
+        $body = "[PM] Clarification requested before planning {$task->id}:\n\n{$question}\n\n"
+              . 'Reply on this task and move it back to To Do to resume.';
+
+        try {
+            $tracker->addComment($task->id, $body);
+            AiTeamLog::info('[ai-team] PM clarification posted', [
+                'run_id'    => $run->id,
+                'issue_key' => $task->id,
+            ]);
+        } catch (Throwable $e) {
+            AiTeamLog::warning("[ai-team] failed to post PM clarification on {$task->id}: {$e->getMessage()}", [
+                'run_id'    => $run->id,
+                'exception' => $e::class,
+            ]);
+        }
+
+        $run->update(['status' => Run::STATUS_PAUSED]);
+
+        AgentMessage::create([
+            'run_id' => $run->id,
+            'author' => 'pm',
+            'body'   => "Run paused: PM requested clarification.\n\n{$question}",
+        ]);
+
+        AiTeamLog::info('[ai-team] run paused for PM clarification', [
+            'run_id'    => $run->id,
+            'issue_key' => $run->issue_key,
+        ]);
+
+        return $run->refresh();
+    }
+
+    /**
+     * Extracted so resumePausedRun can re-enter the planning phase without
+     * duplicating the PM-call → DB-write → dispatch sequence.
+     */
+    private function planAndDispatch(Run $run, TaskItem $task, string $workingDir, bool $returned): Run
+    {
+        $sinceComments = $returned
+            ? Run::where('issue_key', $task->id)
+                ->where('id', '!=', $run->id)
+                ->orderByDesc('created_at')
+                ->first()?->created_at
+            : null;
+
+        $pm = $this->agents->make('pm');
+        if (! $pm instanceof ProjectManagerAgent) {
+            throw new RuntimeException('Configured pm role must extend ProjectManagerAgent.');
+        }
+
+        $planResult = $pm->plan(
+            $this->prompts->forProjectManager($task, $returned, $sinceComments),
+            $workingDir,
+        );
+
+        if ($planResult->needsClarification) {
+            return $this->pausePmForClarification($run, $task, $planResult->question ?? '');
+        }
+
+        $items = $planResult->plan;
+
+        AiTeamLog::info('[ai-team] PM produced plan', [
+            'run_id'     => $run->id,
+            'issue_key'  => $task->id,
+            'task_count' => count($items),
+        ]);
+
+        DB::transaction(function () use ($run, $items): void {
+            $run->update(['plan' => array_map(static fn ($i) => $i->toArray(), $items)]);
+            foreach ($items as $item) {
+                TaskRun::create([
+                    'run_id'      => $run->id,
+                    'task_id'     => $item->id,
+                    'role'        => $item->role,
+                    'title'       => $item->title,
+                    'description' => $item->description,
+                    'depends_on'  => $item->dependsOn,
+                ]);
+            }
+            AgentMessage::create([
+                'run_id' => $run->id,
+                'author' => 'pm',
+                'body'   => 'Plan: ' . json_encode($run->plan, JSON_PRETTY_PRINT),
+            ]);
+        });
+
+        foreach ($run->tasks()->get() as $taskRun) {
+            if ($this->deps->isReady($taskRun)) {
+                RunAgentTask::dispatch($taskRun->id);
+            }
         }
 
         return $run->refresh();

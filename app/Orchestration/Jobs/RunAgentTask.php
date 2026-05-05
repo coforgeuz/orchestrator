@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Orchestration\Jobs;
 
 use App\Agents\AgentFactory;
+use App\Agents\Outputs\OutputParser;
 use App\Agents\Role;
 use App\Models\AgentMessage;
 use App\Models\Run;
@@ -31,7 +32,10 @@ final class RunAgentTask implements ShouldQueue
 {
     use Dispatchable, Queueable, InteractsWithQueue, SerializesModels;
 
-    public int $tries = 60;
+    // With trigger-based dispatch (see dispatchReadyDependents) the
+    // release-and-retry loop is only a safety net for missed triggers.
+    // Keep enough wait window to cover the slowest agent + queue lag.
+    public int $tries = 120;
 
     /**
      * Per-job worker timeout (seconds). Long because shelling out to
@@ -54,6 +58,7 @@ final class RunAgentTask implements ShouldQueue
         PromptComposer $composer,
         DependencyChecker $deps,
         TrackerRegistry $trackers,
+        OutputParser $parser,
     ): void {
         /** @var TaskRun|null $task */
         $task = TaskRun::find($this->taskRunId);
@@ -74,7 +79,10 @@ final class RunAgentTask implements ShouldQueue
                 'role'        => $task->role,
                 'depends_on'  => $task->depends_on,
             ]);
-            $this->release(5);
+            // Trigger-based dispatch should beat this loop in the common
+            // case; fall through to a long-spaced retry only as a
+            // safety net (120 tries × 30s = 60 min of slack).
+            $this->release(30);
             return;
         }
 
@@ -106,7 +114,7 @@ final class RunAgentTask implements ShouldQueue
                 'working_dir' => $run->working_dir,
             ]);
 
-            $output = $agent->execute(
+            $rawOutput = $agent->execute(
                 userPrompt: $composer->forWorker($item, $run, $task),
                 workingDirectory: $run->working_dir,
             );
@@ -115,17 +123,28 @@ final class RunAgentTask implements ShouldQueue
                 'run_id'      => $run->id,
                 'task_run_id' => $task->id,
                 'author'      => $task->role,
-                'body'        => $output,
+                'body'        => $rawOutput,
             ]);
 
-            if (($question = $this->extractClarification($output)) !== null) {
-                $this->pauseForClarification($task, $run, $output, $question, $trackers);
+            $role = Role::from($task->role);
+            $parsed = $parser->parse($role, $rawOutput);
+
+            if ($parsed->needsClarification) {
+                $this->pauseForClarification(
+                    $task,
+                    $run,
+                    $rawOutput,
+                    (string) $parsed->question,
+                    $trackers,
+                );
                 return;
             }
 
+            $renderedOutput = $parsed->toText();
+
             $task->update([
                 'status'      => TaskRun::STATUS_COMPLETED,
-                'output'      => $output,
+                'output'      => $renderedOutput,
                 'finished_at' => now(),
             ]);
 
@@ -134,12 +153,14 @@ final class RunAgentTask implements ShouldQueue
                 'task_run_id'   => $task->id,
                 'task_id'       => $task->task_id,
                 'role'          => $task->role,
-                'output_length' => strlen($output),
+                'output_length' => strlen($renderedOutput),
                 'duration_ms'   => $task->started_at
                     ? (int) (now()->diffInMilliseconds($task->started_at))
                     : null,
-                'output'        => $this->truncateOutput($output),
+                'output'        => $this->truncateOutput($renderedOutput),
             ]);
+
+            $this->dispatchReadyDependents($task, $deps);
         } catch (Throwable $e) {
             $task->update([
                 'status'      => TaskRun::STATUS_FAILED,
@@ -162,6 +183,40 @@ final class RunAgentTask implements ShouldQueue
         $this->maybeFinalise($task->run);
     }
 
+    /**
+     * Trigger-based dispatch: after this task completes, kick any sibling
+     * that lists it in `depends_on` and is now fully unblocked. The
+     * orchestrator's initial dispatch only sends tasks with no deps, so
+     * the rest of the DAG flows from completions like this.
+     */
+    private function dispatchReadyDependents(TaskRun $justFinished, DependencyChecker $deps): void
+    {
+        $candidates = TaskRun::where('run_id', $justFinished->run_id)
+            ->where('id', '!=', $justFinished->id)
+            ->where('status', TaskRun::STATUS_PENDING)
+            ->get();
+
+        foreach ($candidates as $dep) {
+            $depList = $dep->depends_on ?? [];
+            if (! in_array($justFinished->task_id, $depList, true)) {
+                continue;
+            }
+            if (! $deps->isReady($dep)) {
+                continue;
+            }
+
+            AiTeamLog::info('[ai-team] dispatching unblocked dependent', [
+                'run_id'      => $justFinished->run_id,
+                'task_run_id' => $dep->id,
+                'task_id'     => $dep->task_id,
+                'role'        => $dep->role,
+                'unblocked_by' => $justFinished->task_id,
+            ]);
+
+            self::dispatch($dep->id);
+        }
+    }
+
     private function maybeFinalise(Run $run): void
     {
         $remaining = $run->tasks()
@@ -175,20 +230,6 @@ final class RunAgentTask implements ShouldQueue
             ]);
             FinalizeRun::dispatch($run->id);
         }
-    }
-
-    /**
-     * Detect the [NEEDS_CLARIFICATION]…[/NEEDS_CLARIFICATION] envelope the
-     * system prompts teach. Tolerant of leading/trailing whitespace and
-     * the closing tag being optional. Returns the question text only.
-     */
-    private function extractClarification(string $output): ?string
-    {
-        if (preg_match('/\[NEEDS_CLARIFICATION\](.*?)(?:\[\/NEEDS_CLARIFICATION\]|$)/is', $output, $m) !== 1) {
-            return null;
-        }
-        $q = trim($m[1]);
-        return $q === '' ? null : $q;
     }
 
     private function pauseForClarification(

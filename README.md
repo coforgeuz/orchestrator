@@ -40,9 +40,11 @@ Key behaviours:
 ## Project layout
 
 ```
+.claude/skills/          one .md per role — system prompts + JSON output schema
 app/
   AI/                    LLM drivers (CLI, Prism), provider resolver
   Agents/                Role enum, AgentFactory, base Agent + role classes
+    Outputs/             strict DTOs (PlanOutput, EngineerOutput, QaOutput, SecurityOutput) + OutputParser
     Roles/               ProjectManagerAgent, CyberSecurityEngineerAgent
   Console/Commands/      task:poll command
   GitHub/                Branch naming, PR opening (shells out to gh)
@@ -150,8 +152,10 @@ What gets logged:
 ## Adding a role
 
 1. Add a case to `App\Agents\Role` (and a comment prefix in `commentPrefix()`).
-2. Add a config block in `config/agents.php` under `roles` with a system prompt.
-3. The PM may now plan subtasks for that role — no orchestrator change needed.
+2. Drop a `.claude/skills/<role>.md` skill file with the system prompt + a strict JSON output contract (use the existing files as templates).
+3. Add an `app/Agents/Outputs/<Role>Output.php` DTO and a branch in `OutputParser`.
+4. Register the role in `config/agents.php` (`'system' => $skill('<role>')`).
+5. The PM may now plan subtasks for that role — no orchestrator change needed.
 
 ## Adding a tracker
 

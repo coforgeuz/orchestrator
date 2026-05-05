@@ -22,6 +22,11 @@ use RuntimeException;
  */
 final class JiraTracker implements TaskTracker
 {
+    /**
+     * @param  list<string>  $fields
+     * @param  list<string>  $minPriorities  case-insensitive Jira priority
+     *                                       names to keep; [] = accept all.
+     */
     public function __construct(
         private readonly AdfFlattener $adf,
         private readonly JqlBuilder $jql,
@@ -33,6 +38,7 @@ final class JiraTracker implements TaskTracker
         private readonly array $fields,
         private readonly int $maxResults,
         private readonly int $timeout,
+        private readonly array $minPriorities = [],
     ) {}
 
     public function name(): string
@@ -54,10 +60,46 @@ final class JiraTracker implements TaskTracker
 
         $issues = (array) data_get($response->json(), 'issues', []);
 
-        return array_values(array_map(
+        $items = array_map(
             fn (array $raw): TaskItem => $this->mapIssue($raw),
             $issues,
-        ));
+        );
+
+        if ($this->minPriorities !== []) {
+            $allowed = array_map('strtolower', $this->minPriorities);
+            $items = array_filter(
+                $items,
+                static fn (TaskItem $i): bool => in_array(strtolower($i->priority), $allowed, true),
+            );
+        }
+
+        // Defensive in-process sort — Highest → Lowest, then created ASC for
+        // stability. Jira's ORDER BY usually does this already, but custom
+        // workflows or other trackers may not.
+        $items = array_values($items);
+        usort(
+            $items,
+            static fn (TaskItem $a, TaskItem $b): int
+                => self::priorityRank($a->priority) <=> self::priorityRank($b->priority)
+        );
+
+        return $items;
+    }
+
+    /**
+     * Lower rank = higher urgency. Unknown priorities sort after all known
+     * ones (rank 99) so they don't accidentally jump the queue.
+     */
+    private static function priorityRank(string $name): int
+    {
+        return match (strtolower(trim($name))) {
+            'highest', 'blocker' => 1,
+            'high', 'critical'   => 2,
+            'medium', 'normal'   => 3,
+            'low'                => 4,
+            'lowest', 'trivial'  => 5,
+            default              => 99,
+        };
     }
 
     public function getTransitions(string $taskId): array
