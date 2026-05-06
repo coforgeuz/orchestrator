@@ -15,6 +15,7 @@ class Agent extends Model
         'name',
         'role',
         'skill',
+        'labels',
         'class_override',
         'driver_id',
         'enabled',
@@ -22,6 +23,7 @@ class Agent extends Model
 
     protected $casts = [
         'enabled' => 'bool',
+        'labels'  => 'array',
     ];
 
     public function driver(): BelongsTo

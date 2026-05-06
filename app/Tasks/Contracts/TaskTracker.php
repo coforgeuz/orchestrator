@@ -62,4 +62,14 @@ interface TaskTracker
     public function assign(string $taskId, Role $assignee, ?Role $author = null): void;
 
     public function unassign(string $taskId): void;
+
+    /**
+     * Remove the given labels/tags from the task. Best-effort: trackers
+     * that don't support labels, or that error on a missing label, must
+     * log and continue rather than throw — finalisation must never fail
+     * the run over a label-cleanup step.
+     *
+     * @param  list<string>  $labels  case-sensitive label names to drop
+     */
+    public function removeLabels(string $taskId, array $labels): void;
 }

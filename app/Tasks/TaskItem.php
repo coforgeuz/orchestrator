@@ -27,6 +27,9 @@ final class TaskItem
 {
     /**
      * @param  list<TaskComment>  $comments
+     * @param  list<string>       $labels  tracker-level labels/tags
+     *                                     (Jira labels, ClickUp tags, …)
+     *                                     used for agent classification.
      */
     public function __construct(
         public readonly string $id,
@@ -41,5 +44,6 @@ final class TaskItem
         public readonly array $comments,
         public readonly string $tracker,
         public readonly string $assigneeAccountId = '',
+        public readonly array $labels = [],
     ) {}
 }

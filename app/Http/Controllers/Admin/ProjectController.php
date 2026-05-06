@@ -11,6 +11,8 @@ use App\Models\AgentTrackerIdentity;
 use App\Models\AiDriver;
 use App\Models\Project;
 use App\Models\ProjectPath;
+use App\Models\Run;
+use App\Models\TaskRun;
 use App\Models\TrackerConfig;
 use App\Support\DefaultSkills;
 use Illuminate\Http\RedirectResponse;
@@ -296,6 +298,7 @@ final class ProjectController extends Controller
             'roles'             => Role::cases(),
             'defaultSkillMap'   => DefaultSkills::all(),
             'availableTrackers' => TrackerConfig::orderBy('name')->get(),
+            'workingRoles'      => [],
         ];
 
         if (! $project->exists) {
@@ -329,8 +332,32 @@ final class ProjectController extends Controller
         $context['availableAgents'] = Agent::orderBy('role')->orderBy('name')
             ->whereNotIn('id', $attachedAgentIds)
             ->get();
+        $context['workingRoles'] = $this->workingRolesFor($project);
 
         return $context;
+    }
+
+    /**
+     * Roles that have an in-flight TaskRun on a running Run for this
+     * project. Used by the form to pulse the matching agent rows.
+     *
+     * @return array<string, true>
+     */
+    private function workingRolesFor(Project $project): array
+    {
+        $roles = TaskRun::query()
+            ->whereIn('status', [TaskRun::STATUS_RUNNING])
+            ->whereExists(function ($q) use ($project): void {
+                $q->selectRaw('1')
+                    ->from('runs')
+                    ->whereColumn('runs.id', 'task_runs.run_id')
+                    ->where('runs.project_id', $project->id)
+                    ->whereIn('runs.status', [Run::STATUS_RUNNING]);
+            })
+            ->pluck('role')
+            ->all();
+
+        return array_fill_keys(array_filter($roles, static fn ($r) => is_string($r) && $r !== ''), true);
     }
 
     private function validated(Request $request, ?int $id): array
@@ -365,6 +392,7 @@ final class ProjectController extends Controller
             'name'              => ['required', 'string', 'max:255', Rule::unique('agents', 'name')->ignore($id)],
             'role'              => ['required', Rule::in(array_map(fn (Role $r) => $r->value, Role::cases()))],
             'skill'             => ['required', 'string'],
+            'labels'            => ['nullable', 'string'],
             'class_override'    => ['nullable', 'string', 'max:255'],
             'driver_id'         => ['nullable', 'integer', 'exists:ai_drivers,id'],
             'enabled'           => ['nullable', 'boolean'],
@@ -374,7 +402,24 @@ final class ProjectController extends Controller
         $data['enabled'] = (bool) ($data['enabled'] ?? false);
         $data['driver_id'] = $data['driver_id'] ?: null;
         $data['class_override'] = $data['class_override'] ?: null;
+        $data['labels'] = $this->parseLabels($data['labels'] ?? null);
         return $data;
+    }
+
+    /**
+     * Comma-separated string from the form → trimmed, deduped list, or
+     * null when empty. Stored as JSON on the agent row.
+     */
+    private function parseLabels(?string $raw): ?array
+    {
+        if ($raw === null || trim($raw) === '') {
+            return null;
+        }
+        $items = array_values(array_unique(array_filter(
+            array_map('trim', explode(',', $raw)),
+            static fn (string $s): bool => $s !== '',
+        )));
+        return $items !== [] ? $items : null;
     }
 
     private function ensurePathsBelongToProject(Project $project, array $pathIds): void

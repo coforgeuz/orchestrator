@@ -32,6 +32,10 @@ final class JiraTracker implements TaskTracker
      *         Per-role Jira credentials keyed by Role->value. Used by
      *         addComment() and assign() to route per-agent identity.
      *         Missing/blank entries fall back to the service account.
+     * @param  list<string>  $labels  Union of every agent label configured
+     *                                on this project. Rendered into the
+     *                                {labels} JQL token so labeled-but-
+     *                                unassigned tickets still match.
      */
     public function __construct(
         private readonly AdfFlattener $adf,
@@ -47,6 +51,7 @@ final class JiraTracker implements TaskTracker
         private readonly array $minPriorities = [],
         private readonly array $identities = [],
         private readonly string $accountId = '',
+        private readonly array $labels = [],
     ) {}
 
     public function name(): string
@@ -59,6 +64,7 @@ final class JiraTracker implements TaskTracker
         $jql = $this->jql->build($this->jqlTemplate, [
             'project'   => $this->projectKey,
             'assignees' => $this->renderAssigneeList(),
+            'labels'    => $this->renderLabelList(),
         ]);
 
         $response = $this->client()
@@ -119,6 +125,25 @@ final class JiraTracker implements TaskTracker
             return 'currentUser()';
         }
         return implode(', ', array_map(static fn (string $id): string => '"' . $id . '"', $ids));
+    }
+
+    /**
+     * Comma-separated quoted labels for the {labels} JQL token. When no
+     * agent labels are configured on the project, returns a sentinel
+     * string that won't match any real ticket — keeps `labels in (...)`
+     * syntactically valid without widening the search.
+     */
+    private function renderLabelList(): string
+    {
+        $clean = array_values(array_unique(array_filter(array_map(
+            static fn ($l): string => is_string($l) ? trim($l) : '',
+            $this->labels,
+        ), static fn (string $l): bool => $l !== '')));
+
+        if ($clean === []) {
+            return '"__ai_team_no_labels__"';
+        }
+        return implode(', ', array_map(static fn (string $l): string => '"' . $l . '"', $clean));
     }
 
     /**
@@ -268,6 +293,43 @@ final class JiraTracker implements TaskTracker
             ->throw();
     }
 
+    /**
+     * Drop labels via Jira's atomic update operation. Runs as the
+     * service account. Each label is sent as its own `remove` op so a
+     * label that's already missing on the issue is a no-op rather than
+     * an error.
+     */
+    public function removeLabels(string $taskId, array $labels): void
+    {
+        $clean = array_values(array_unique(array_filter(array_map(
+            static fn ($l): string => is_string($l) ? trim($l) : '',
+            $labels,
+        ), static fn (string $l): bool => $l !== '')));
+
+        if ($clean === []) {
+            return;
+        }
+
+        try {
+            $this->client()
+                ->put($this->baseUrl . "/rest/api/3/issue/{$taskId}", [
+                    'update' => [
+                        'labels' => array_map(
+                            static fn (string $l): array => ['remove' => $l],
+                            $clean,
+                        ),
+                    ],
+                ])
+                ->throw();
+        } catch (\Throwable $e) {
+            AiTeamLog::warning("[ai-team] jira removeLabels failed: {$e->getMessage()}", [
+                'issue_key' => $taskId,
+                'labels'    => $clean,
+                'exception' => $e::class,
+            ]);
+        }
+    }
+
     private function mapIssue(array $raw): TaskItem
     {
         $fields = $raw['fields'] ?? [];
@@ -285,6 +347,20 @@ final class JiraTracker implements TaskTracker
 
         $description = trim($this->adf->toText($fields['description'] ?? null));
 
+        $rawLabels = $fields['labels'] ?? [];
+        $labels = array_values(array_filter(array_map(
+            static fn ($l): string => is_string($l) ? trim($l) : '',
+            is_array($rawLabels) ? $rawLabels : [],
+        ), static fn (string $l): bool => $l !== ''));
+
+        // Fingerprint folds labels in so re-labeling a previously-seen
+        // ticket re-triggers the poller. statuscategorychangedate alone
+        // doesn't change on label edits.
+        $sortedLabels = $labels;
+        sort($sortedLabels, SORT_STRING);
+        $fingerprint = (string) ($fields['statuscategorychangedate'] ?? '')
+            . '|labels:' . implode(',', array_map('strtolower', $sortedLabels));
+
         return new TaskItem(
             id: $key,
             projectId: strtoupper(strtok($key, '-') ?: ''),
@@ -294,10 +370,11 @@ final class JiraTracker implements TaskTracker
             priority: (string) data_get($fields, 'priority.name', ''),
             assignee: (string) data_get($fields, 'assignee.displayName', 'Unassigned'),
             status: (string) data_get($fields, 'status.name', ''),
-            changeFingerprint: (string) ($fields['statuscategorychangedate'] ?? ''),
+            changeFingerprint: $fingerprint,
             comments: $comments,
             tracker: 'jira',
             assigneeAccountId: (string) data_get($fields, 'assignee.accountId', ''),
+            labels: $labels,
         );
     }
 

@@ -2,6 +2,25 @@
 @section('title', $project->exists ? 'Edit project — ' . $project->name : 'New project')
 @section('content')
 
+<style>
+.agent-pulse {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: #22c55e;
+    margin-right: 6px;
+    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7);
+    animation: agent-pulse 1.6s infinite;
+    vertical-align: middle;
+}
+@keyframes agent-pulse {
+    0%   { box-shadow: 0 0 0 0   rgba(34, 197, 94, 0.7); }
+    70%  { box-shadow: 0 0 0 10px rgba(34, 197, 94, 0);   }
+    100% { box-shadow: 0 0 0 0   rgba(34, 197, 94, 0);   }
+}
+</style>
+
 {{-- ============= Project basics ============= --}}
 <div class="card">
     <div class="card-head">
@@ -150,8 +169,15 @@
         <details style="border:1px solid #e5e7eb; border-radius:6px; margin-bottom:10px; padding:10px 14px;">
             <summary style="cursor:pointer; display:flex; justify-content:space-between; align-items:center; gap:10px;">
                 <span>
+                    @if (! empty($workingRoles[$agent->role]))
+                        <span class="agent-pulse" title="Working on a task right now"></span>
+                    @endif
                     <strong>{{ $agent->name }}</strong>
                     <span class="tag">{{ $agent->role }}</span>
+                    @foreach ((array) ($agent->labels ?? []) as $lbl)
+                        <span class="tag">{{ $lbl }}</span>
+                    @endforeach
+                    @if (! empty($workingRoles[$agent->role])) <span class="tag" style="background:#dcfce7;color:#166534;">working…</span> @endif
                     @if (! $agent->enabled) <span class="tag gray">disabled</span> @endif
                     <span style="color:#6b7280; font-size:12px;">
                         @php($paths = $agent->projectPaths->where('project_id', $project->id))
@@ -190,6 +216,14 @@
                                 <option value="{{ $d->id }}" @selected($agent->driver_id == $d->id)>{{ $d->name }}</option>
                             @endforeach
                         </select>
+                    </div>
+                </div>
+
+                <div class="row">
+                    <div class="field full">
+                        <label>Labels (comma-separated)</label>
+                        <input type="text" name="labels" value="{{ is_array($agent->labels ?? null) ? implode(',', $agent->labels) : '' }}" placeholder="backend,api">
+                        <div class="help">Tickets are routed to this agent when any of their Jira labels match. Leave blank for the implicit PM-default pool.</div>
                     </div>
                 </div>
 
@@ -375,6 +409,14 @@
                             <option value="{{ $d->id }}">{{ $d->name }}</option>
                         @endforeach
                     </select>
+                </div>
+            </div>
+
+            <div class="row">
+                <div class="field full">
+                    <label>Labels (comma-separated)</label>
+                    <input type="text" name="labels" placeholder="backend,api">
+                    <div class="help">Tickets with a matching Jira label route to this agent. Leave blank to fall through to the PM-default pool.</div>
                 </div>
             </div>
 

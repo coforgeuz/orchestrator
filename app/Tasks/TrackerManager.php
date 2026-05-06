@@ -57,26 +57,33 @@ final class TrackerManager implements TrackerRegistry
         $fields = (array) ($opts['fields'] ?? [
             'summary', 'description', 'status', 'priority', 'issuetype',
             'assignee', 'comment', 'statuscategorychangedate', 'updated',
+            'labels',
         ]);
 
         $jqlTemplate = (string) ($project->jql_template
             ?: ($opts['jql_template']
-                ?? 'project = {project} AND status = "To Do" AND assignee in ({assignees}) ORDER BY priority DESC, created ASC'));
+                ?? 'project = {project} AND status = "To Do" AND (assignee in ({assignees}) OR labels in ({labels})) ORDER BY priority DESC, created ASC'));
 
         $minPriorities = $project->min_priorities ?? (array) ($opts['min_priorities'] ?? []);
 
         $identities = [];
+        $labels = [];
         foreach ($project->agents()->with('identities')->get()->unique('id') as $agent) {
             $identity = $agent->identities->firstWhere('tracker_config_id', $config->id);
-            if ($identity === null) {
-                continue;
+            if ($identity !== null) {
+                $identities[$agent->role] = [
+                    'email'     => (string) $identity->email,
+                    'token'     => (string) $identity->api_token,
+                    'accountId' => (string) $identity->account_id,
+                ];
             }
-            $identities[$agent->role] = [
-                'email'     => (string) $identity->email,
-                'token'     => (string) $identity->api_token,
-                'accountId' => (string) $identity->account_id,
-            ];
+            foreach ((array) ($agent->labels ?? []) as $lbl) {
+                if (is_string($lbl) && trim($lbl) !== '') {
+                    $labels[] = trim($lbl);
+                }
+            }
         }
+        $labels = array_values(array_unique($labels));
 
         return new JiraTracker(
             adf: $this->container->make(AdfFlattener::class),
@@ -92,6 +99,7 @@ final class TrackerManager implements TrackerRegistry
             minPriorities: array_values(array_filter(array_map('trim', (array) $minPriorities))),
             identities: $identities,
             accountId: (string) $config->account_id,
+            labels: $labels,
         );
     }
 }

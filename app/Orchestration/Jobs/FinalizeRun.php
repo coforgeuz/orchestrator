@@ -150,6 +150,8 @@ final class FinalizeRun implements ShouldQueue
             ]);
         }
 
+        $this->stripAgentLabels($run, $tracker);
+
         try {
             $tracker->unassign($run->issue_key);
             AiTeamLog::info("[ai-team] ticket {$run->issue_key} unassigned", [
@@ -201,6 +203,50 @@ final class FinalizeRun implements ShouldQueue
             'issue_key' => $run->issue_key,
             'pr_url'    => $prUrl,
         ]);
+    }
+
+    /**
+     * Drop the agent-routing labels we recognise on this project so a
+     * Review-status ticket doesn't keep matching the JQL on the next
+     * poll. Only labels configured on a project agent are removed —
+     * any human/business labels stay untouched.
+     */
+    private function stripAgentLabels(Run $run, $tracker): void
+    {
+        $project = $run->project;
+        if ($project === null) {
+            return;
+        }
+
+        $labels = [];
+        foreach ($project->agents()->get()->unique('id') as $agent) {
+            foreach ((array) ($agent->labels ?? []) as $lbl) {
+                if (is_string($lbl) && trim($lbl) !== '') {
+                    $labels[] = trim($lbl);
+                }
+            }
+        }
+        $labels = array_values(array_unique($labels));
+
+        if ($labels === []) {
+            return;
+        }
+
+        try {
+            $tracker->removeLabels($run->issue_key, $labels);
+            AiTeamLog::info('[ai-team] agent labels stripped on review', [
+                'action'    => 'task.labels.stripped',
+                'run_id'    => $run->id,
+                'issue_key' => $run->issue_key,
+                'labels'    => $labels,
+            ]);
+        } catch (Throwable $e) {
+            AiTeamLog::warning("[ai-team] failed to strip labels on {$run->issue_key}: {$e->getMessage()}", [
+                'run_id'    => $run->id,
+                'issue_key' => $run->issue_key,
+                'exception' => $e::class,
+            ]);
+        }
     }
 
     private function primaryTitle(Run $run): string

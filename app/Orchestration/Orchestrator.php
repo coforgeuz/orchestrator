@@ -89,18 +89,30 @@ final class Orchestrator implements TaskOrchestrator
     }
 
     /**
-     * Look up which agent the Jira ticket is assigned to. Returns the
-     * AgentModel of the matched agent (one that is also attached to a
-     * path on this project), or null when the assignee maps to no such
-     * agent (service account, human, deleted user, unattached agent, …).
+     * Decide which agent should drive this ticket. Resolution order:
+     *
+     *   1. Label match — if any of the ticket's labels matches a label
+     *      configured on a project agent, that agent wins. This is the
+     *      preferred classification: one Jira user, agents distinguished
+     *      by labels (e.g. `backend`, `qa`).
+     *   2. Assignee-accountId match — legacy per-user routing, kept so
+     *      existing setups keep working until they migrate to labels.
+     *   3. null — no specific agent. Caller falls into the PM-plan flow,
+     *      which is the documented default when no label is set.
      */
     private function resolveAssigneeAgent(Project $project, TaskItem $task): ?AgentModel
     {
-        $aid = trim($task->assigneeAccountId);
-        if ($aid === '') return null;
-
         $config = $project->trackerConfig;
-        if ($config === null) return null;
+
+        $byLabel = $this->resolveAgentByLabels($project, $task);
+        if ($byLabel !== null) {
+            return $byLabel;
+        }
+
+        $aid = trim($task->assigneeAccountId);
+        if ($aid === '' || $config === null) {
+            return null;
+        }
 
         $match = $project->agents()
             ->whereHas('identities', function ($q) use ($config, $aid): void {
@@ -111,6 +123,37 @@ final class Orchestrator implements TaskOrchestrator
             ->first();
 
         return $match instanceof AgentModel ? $match : null;
+    }
+
+    /**
+     * Return the first enabled project agent whose configured labels
+     * intersect the ticket's labels (case-insensitive). Agents without
+     * any configured labels never match — they're the implicit "no
+     * label" pool that falls through to the PM flow.
+     */
+    private function resolveAgentByLabels(Project $project, TaskItem $task): ?AgentModel
+    {
+        if ($task->labels === []) {
+            return null;
+        }
+
+        $ticketLabels = array_map('strtolower', $task->labels);
+
+        $candidates = $project->agents()
+            ->where('agents.enabled', true)
+            ->whereNotNull('agents.labels')
+            ->get()
+            ->unique('id');
+
+        foreach ($candidates as $agent) {
+            $agentLabels = array_map('strtolower', (array) ($agent->labels ?? []));
+            if ($agentLabels === []) continue;
+            if (array_intersect($ticketLabels, $agentLabels) !== []) {
+                return $agent;
+            }
+        }
+
+        return null;
     }
 
     private function resolvePmWorkingDir(Project $project): string
