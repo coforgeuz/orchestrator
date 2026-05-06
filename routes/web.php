@@ -28,6 +28,7 @@ Route::middleware('auth')->prefix('admin')->name('admin.')->group(function (): v
 
     Route::get('logs', [LogController::class, 'index'])->name('logs.index');
 
+    Route::post('processes/restart-all',       [ProcessController::class, 'restartAll'])->name('processes.restart-all');
     Route::post('processes/{service}/start',   [ProcessController::class, 'start'])->name('processes.start');
     Route::post('processes/{service}/stop',    [ProcessController::class, 'stop'])->name('processes.stop');
     Route::post('processes/{service}/restart', [ProcessController::class, 'restart'])->name('processes.restart');

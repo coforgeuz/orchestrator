@@ -14,6 +14,7 @@ class AgentLog extends Model
 
     protected $fillable = [
         'run_id',
+        'project_id',
         'task_run_id',
         'agent_id',
         'agent_role',
@@ -34,6 +35,11 @@ class AgentLog extends Model
         return $this->belongsTo(Run::class);
     }
 
+    public function project(): BelongsTo
+    {
+        return $this->belongsTo(Project::class);
+    }
+
     public function taskRun(): BelongsTo
     {
         return $this->belongsTo(TaskRun::class);
@@ -47,6 +53,11 @@ class AgentLog extends Model
     public function scopeForRun(Builder $q, int $runId): Builder
     {
         return $q->where('run_id', $runId);
+    }
+
+    public function scopeForProject(Builder $q, ?int $projectId): Builder
+    {
+        return $projectId ? $q->where('project_id', $projectId) : $q;
     }
 
     public function scopeForTaskRun(Builder $q, int $taskRunId): Builder

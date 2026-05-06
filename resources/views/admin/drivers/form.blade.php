@@ -47,6 +47,7 @@
             <div class="field">
                 <label>Binary <span class="help">(cli transport)</span></label>
                 <input type="text" name="binary" value="{{ old('binary', $driver->binary) }}" placeholder="claude">
+                <div class="help">Leave empty to use the <code>claude</code> binary found on the system <code>PATH</code>.</div>
             </div>
             <div class="field full">
                 <label>Args (one per line)</label>

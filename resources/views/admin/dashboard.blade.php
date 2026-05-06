@@ -34,7 +34,12 @@
         <strong>Process control mode:</strong>
         <span class="tag {{ $control['mode'] === 'dev' ? 'amber' : 'blue' }}">{{ strtoupper($control['mode']) }}</span>
         <span class="muted" style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px;">{{ $control['source'] }}</span>
-        <span class="muted" style="margin-left:auto; font-size:12.5px;">
+        <form method="POST" action="{{ route('admin.processes.restart-all') }}" style="margin-left:auto; display:inline;"
+              onsubmit="return confirm('Restart all processes (poller + queue)?');">
+            @csrf
+            <button type="submit" class="btn sm"><i class="fa-solid fa-rotate"></i> Restart all</button>
+        </form>
+        <span class="muted" style="font-size:12.5px;">
             Switches automatically based on <code>APP_ENV</code> ({{ app()->environment() }}).
         </span>
     </div>

@@ -7,6 +7,7 @@ namespace App\Http\Controllers\Admin;
 use App\Agents\Role;
 use App\Http\Controllers\Controller;
 use App\Models\AgentLog;
+use App\Models\Project;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
 
@@ -31,6 +32,10 @@ final class LogController extends Controller
             $query->where('run_id', $runId);
         }
 
+        if ($projectId = (int) $request->query('project_id')) {
+            $query->where('project_id', $projectId);
+        }
+
         $logs = $query->with(['run', 'taskRun', 'agent'])->paginate(40)->withQueryString();
 
         $availableActions = AgentLog::query()
@@ -39,16 +44,20 @@ final class LogController extends Controller
             ->orderBy('action')
             ->pluck('action');
 
+        $projects = Project::query()->orderBy('name')->get(['id', 'name']);
+
         return view('admin.logs.index', [
             'logs'             => $logs,
             'roles'            => Role::cases(),
             'availableActions' => $availableActions,
+            'projects'         => $projects,
             'filters' => [
-                'role'   => (string) $request->query('role', ''),
-                'level'  => (string) $request->query('level', ''),
-                'action' => (string) $request->query('action', ''),
-                'q'      => (string) $request->query('q', ''),
-                'run_id' => (string) $request->query('run_id', ''),
+                'role'       => (string) $request->query('role', ''),
+                'level'      => (string) $request->query('level', ''),
+                'action'     => (string) $request->query('action', ''),
+                'q'          => (string) $request->query('q', ''),
+                'run_id'     => (string) $request->query('run_id', ''),
+                'project_id' => (string) $request->query('project_id', ''),
             ],
         ]);
     }

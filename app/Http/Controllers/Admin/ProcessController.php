@@ -29,6 +29,27 @@ final class ProcessController extends Controller
         return $this->dispatchAction($request, $service, 'restart');
     }
 
+    public function restartAll(): RedirectResponse
+    {
+        $results = [];
+        foreach (ProcessControl::SERVICES as $service) {
+            $results[$service] = $this->processes->restart($service);
+        }
+
+        $failures = array_filter($results, static fn (array $r): bool => ! $r['ok']);
+
+        if ($failures === []) {
+            $message = 'Restarted: ' . implode(', ', array_keys($results)) . '.';
+            return redirect()->route('admin.dashboard')->with('status', $message);
+        }
+
+        $detail = collect($failures)
+            ->map(static fn (array $r, string $name): string => "{$name}: {$r['message']}")
+            ->implode(' | ');
+
+        return redirect()->route('admin.dashboard')->with('error', "Restart failed — {$detail}");
+    }
+
     private function dispatchAction(Request $request, string $service, string $action): RedirectResponse
     {
         $request->merge(['service' => $service])->validate([

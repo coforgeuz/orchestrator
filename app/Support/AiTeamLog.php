@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Support;
 
 use App\Models\AgentLog;
+use App\Models\Run;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
@@ -37,20 +38,31 @@ final class AiTeamLog
         self::write('error', $message, $context);
     }
 
+    /** @var array<int,int|null> */
+    private static array $runProjectCache = [];
+
     private static function write(string $level, string $message, array $context): void
     {
         if (! self::enabled()) return;
 
         $runId      = self::pull($context, 'run_id');
+        $projectId  = self::pull($context, 'project_id');
         $taskRunId  = self::pull($context, 'task_run_id');
         $agentId    = self::pull($context, 'agent_id');
         $agentRole  = self::pull($context, 'role') ?? self::pull($context, 'agent_role');
         $issueKey   = self::pull($context, 'issue_key');
         $action     = self::pull($context, 'action') ?? self::inferAction($message);
 
+        $runIdInt     = is_numeric($runId) ? (int) $runId : null;
+        $projectIdInt = is_numeric($projectId) ? (int) $projectId : null;
+        if ($projectIdInt === null && $runIdInt !== null) {
+            $projectIdInt = self::resolveProjectIdForRun($runIdInt);
+        }
+
         try {
             AgentLog::create([
-                'run_id'      => is_numeric($runId) ? (int) $runId : null,
+                'run_id'      => $runIdInt,
+                'project_id'  => $projectIdInt,
                 'task_run_id' => is_numeric($taskRunId) ? (int) $taskRunId : null,
                 'agent_id'    => is_numeric($agentId) ? (int) $agentId : null,
                 'agent_role'  => $agentRole !== null ? (string) $agentRole : null,
@@ -63,6 +75,17 @@ final class AiTeamLog
         } catch (Throwable $e) {
             Log::log($level, $message, $context + ['_log_persist_error' => $e->getMessage()]);
         }
+    }
+
+    private static function resolveProjectIdForRun(int $runId): ?int
+    {
+        if (array_key_exists($runId, self::$runProjectCache)) {
+            return self::$runProjectCache[$runId];
+        }
+
+        $projectId = Run::query()->whereKey($runId)->value('project_id');
+
+        return self::$runProjectCache[$runId] = $projectId !== null ? (int) $projectId : null;
     }
 
     private static function pull(array &$context, string $key): mixed

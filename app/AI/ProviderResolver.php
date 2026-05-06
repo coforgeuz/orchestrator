@@ -87,9 +87,10 @@ final class ProviderResolver implements ProviderRegistry
 
     private function makeCli(AiDriver $row): CliLlmDriver
     {
-        $binary = (string) $row->binary;
-        if ($binary === '') {
-            throw new RuntimeException("Driver '{$row->name}' is missing a binary.");
+        $binary = trim((string) $row->binary);
+        if ($binary === '' || ! $this->isAbsoluteExecutable($binary)) {
+            $name = $binary !== '' ? $binary : 'claude';
+            $binary = $this->findExecutable($name) ?? $binary ?: $name;
         }
 
         return new CliLlmDriver(
@@ -98,5 +99,27 @@ final class ProviderResolver implements ProviderRegistry
             args: array_values((array) ($row->args ?? [])),
             timeout: (int) ($row->timeout ?: 600),
         );
+    }
+
+    private function isAbsoluteExecutable(string $path): bool
+    {
+        return str_starts_with($path, '/') && is_file($path) && is_executable($path);
+    }
+
+    private function findExecutable(string $name): ?string
+    {
+        $home = (string) (getenv('HOME') ?: ($_SERVER['HOME'] ?? ''));
+        $extraDirs = array_filter([
+            $home !== '' ? $home . '/.local/bin' : null,
+            $home !== '' ? $home . '/.local/share/claude/versions' : null,
+            $home !== '' ? $home . '/.claude/local' : null,
+            '/usr/local/bin',
+            '/opt/homebrew/bin',
+            '/usr/bin',
+        ]);
+
+        $found = (new \Symfony\Component\Process\ExecutableFinder())->find($name, null, $extraDirs);
+
+        return $found ?: null;
     }
 }

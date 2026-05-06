@@ -36,6 +36,15 @@
                 </select>
             </div>
             <div class="field">
+                <label for="project_id">Project</label>
+                <select id="project_id" name="project_id">
+                    <option value="">All projects</option>
+                    @foreach ($projects as $project)
+                        <option value="{{ $project->id }}" @selected($filters['project_id'] === (string) $project->id)>{{ $project->name }}</option>
+                    @endforeach
+                </select>
+            </div>
+            <div class="field">
                 <label for="run_id">Run ID</label>
                 <input id="run_id" name="run_id" type="number" value="{{ $filters['run_id'] }}" min="1" placeholder="123">
             </div>

@@ -160,6 +160,16 @@ final class Orchestrator implements TaskOrchestrator
     {
         $this->refreshRunPayload($run, $task, $project, $workingDir);
 
+        // Case 0: worker is resuming after clarification was requested.
+        $awaitingClarification = $run->tasks()
+            ->where('status', TaskRun::STATUS_AWAITING_CLARIFICATION)
+            ->where('role', $assignee->value)
+            ->get();
+
+        if ($awaitingClarification->isNotEmpty()) {
+            return $this->resumeWorkerAfterClarification($run, $awaitingClarification, $assignee, $task, $project);
+        }
+
         // Case 1: incoming worker matches a delegation target on a paused TaskRun.
         $awaitingDelegate = $run->tasks()
             ->where('status', TaskRun::STATUS_AWAITING_DELEGATION)
@@ -291,6 +301,48 @@ final class Orchestrator implements TaskOrchestrator
         return $run->refresh();
     }
 
+    private function resumeWorkerAfterClarification(Run $run, $awaiting, Role $assignee, TaskItem $task, Project $project): Run
+    {
+        $tracker = $this->trackers->for($project);
+        $inProgress = Settings::string('status_in_progress', 'In Progress');
+
+        $this->safeTransition($task->id, $tracker, $inProgress);
+        $this->safeComment($task->id, $tracker,
+            "ai-team resuming this task as {$assignee->value} after clarification — moved to {$inProgress}.",
+            $assignee,
+        );
+
+        foreach ($awaiting as $taskRun) {
+            $taskRun->update([
+                'status'      => TaskRun::STATUS_PENDING,
+                'started_at'  => null,
+                'finished_at' => null,
+            ]);
+        }
+
+        $run->update(['status' => Run::STATUS_RUNNING]);
+
+        foreach ($awaiting->fresh() as $taskRun) {
+            if (! $this->deps->isReady($taskRun)) continue;
+            RunAgentTask::dispatch($taskRun->id);
+        }
+
+        AgentMessage::create([
+            'run_id' => $run->id,
+            'author' => 'system',
+            'body'   => "Resuming {$assignee->value} after clarification.",
+        ]);
+
+        AiTeamLog::info('[ai-team] worker resuming after clarification', [
+            'action'    => 'worker.resumed',
+            'run_id'    => $run->id,
+            'issue_key' => $run->issue_key,
+            'role'      => $assignee->value,
+        ]);
+
+        return $run->refresh();
+    }
+
     // ---- PM-plan flow (legacy, used when assignee is service/PM) ---------
 
     private function startPmRun(TaskItem $task, bool $returned, Project $project, string $workingDir, $sinceComments): Run
@@ -417,12 +469,28 @@ final class Orchestrator implements TaskOrchestrator
 
         $items = $planResult->plan;
 
-        AiTeamLog::info('[ai-team] PM produced plan', [
+        $planSummary = array_map(
+            static fn ($item): array => [
+                'id'         => $item->id,
+                'role'       => $item->role->value,
+                'title'      => $item->title,
+                'depends_on' => $item->dependsOn,
+            ],
+            $items,
+        );
+
+        $headline = implode(', ', array_map(
+            static fn (array $i): string => "{$i['id']} [{$i['role']}] {$i['title']}",
+            $planSummary,
+        ));
+
+        AiTeamLog::info("[ai-team] PM produced plan ({$headline})", [
             'action'     => 'pm.plan_produced',
             'run_id'     => $run->id,
             'issue_key'  => $task->id,
             'role'       => Role::ProjectManager->value,
             'task_count' => count($items),
+            'plan'       => $planSummary,
         ]);
 
         DB::transaction(function () use ($run, $items): void {
