@@ -12,7 +12,9 @@
     <table>
         <tr><th>Role</th><td><span class="tag">{{ $agent->role }}</span></td></tr>
         <tr><th>Driver</th><td>{{ $agent->driver?->name ?? '(default)' }}</td></tr>
-        <tr><th>Class override</th><td><code>{{ $agent->class_override ?: '—' }}</code></td></tr>
+        @if ($agent->class_override)
+            <tr><th>Class override</th><td><code>{{ $agent->class_override }}</code></td></tr>
+        @endif
         <tr><th>Enabled</th><td>@if ($agent->enabled)<span class="tag green">yes</span>@else<span class="tag gray">no</span>@endif</td></tr>
         <tr><th>Projects</th><td>
             @forelse ($agent->projects as $p)

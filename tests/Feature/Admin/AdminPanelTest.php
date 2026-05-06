@@ -115,7 +115,7 @@ it('attaches an agent to a project via the admin form', function (): void {
         'driver_id' => $driver->id, 'enabled' => true,
     ]);
 
-    $this->post(route('admin.projects.agents.store', $project), ['agent_id' => $agent->id])
+    $this->post(route('admin.projects.agents.store', $project), ['agent_ids' => [$agent->id]])
         ->assertRedirect();
 
     expect($project->agents()->count())->toBe(1);

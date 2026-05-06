@@ -101,9 +101,13 @@ final class ProjectController extends Controller
 
     public function attachAgent(Request $request, Project $project): RedirectResponse
     {
-        $data = $request->validate(['agent_id' => ['required', 'integer', 'exists:agents,id']]);
-        $project->agents()->syncWithoutDetaching([$data['agent_id']]);
-        return back()->with('status', 'Agent attached.');
+        $data = $request->validate([
+            'agent_ids'   => ['required', 'array', 'min:1'],
+            'agent_ids.*' => ['integer', 'exists:agents,id'],
+        ]);
+        $project->agents()->syncWithoutDetaching($data['agent_ids']);
+        $count = count($data['agent_ids']);
+        return back()->with('status', $count === 1 ? 'Agent attached.' : "{$count} agents attached.");
     }
 
     public function detachAgent(Project $project, Agent $agent): RedirectResponse

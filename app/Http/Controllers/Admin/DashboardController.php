@@ -10,6 +10,7 @@ use App\Models\AiDriver;
 use App\Models\Project;
 use App\Models\Run;
 use App\Models\TrackerConfig;
+use App\Support\Health;
 use Illuminate\View\View;
 
 final class DashboardController extends Controller
@@ -29,7 +30,9 @@ final class DashboardController extends Controller
                 'trackers' => TrackerConfig::count(),
                 'drivers'  => AiDriver::count(),
             ],
-            'runs' => $runs,
+            'runs'   => $runs,
+            'poller' => Health::poller(),
+            'queue'  => Health::queue(),
         ]);
     }
 }

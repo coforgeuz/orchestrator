@@ -27,7 +27,9 @@ Route::middleware('auth')->prefix('admin')->name('admin.')->group(function (): v
 
     Route::get('logs', [LogController::class, 'index'])->name('logs.index');
 
-    Route::resource('settings', SettingController::class)->except(['show']);
+    Route::get('settings', [SettingController::class, 'index'])->name('settings.index');
+    Route::post('settings', [SettingController::class, 'update'])->name('settings.update');
+    Route::delete('settings/{setting}', [SettingController::class, 'destroy'])->name('settings.destroy');
     Route::resource('drivers', AiDriverController::class)->except(['show']);
     Route::resource('trackers', TrackerConfigController::class)->except(['show']);
 

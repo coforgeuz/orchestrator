@@ -32,10 +32,14 @@ final class TaskPollCommand extends Command
         do {
             try {
                 $count = $poller->tick();
+                Settings::set('poller_last_tick', (string) now()->getTimestamp());
+                Settings::set('poller_last_dispatched', (string) $count);
                 if ($count > 0) {
                     $this->line("dispatched {$count} task(s).");
                 }
             } catch (Throwable $e) {
+                Settings::set('poller_last_error_at', (string) now()->getTimestamp());
+                Settings::set('poller_last_error', mb_substr($e->getMessage(), 0, 500));
                 $this->components->error("Poll error: {$e->getMessage()}");
                 AiTeamLog::warning("[ai-team] poll error: {$e->getMessage()}", [
                     'exception' => $e::class,

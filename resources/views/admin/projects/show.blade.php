@@ -90,16 +90,16 @@
             @csrf
             <div class="row">
                 <div class="field">
-                    <label>Attach agent</label>
-                    <select name="agent_id" required>
-                        <option value="">— choose —</option>
+                    <label>Attach agents</label>
+                    <select name="agent_ids[]" multiple size="{{ min(8, max(4, $availableAgents->count())) }}" required>
                         @foreach ($availableAgents as $a)
                             <option value="{{ $a->id }}">{{ $a->name }} ({{ $a->role }})</option>
                         @endforeach
                     </select>
+                    <div class="help">Hold ⌘ / Ctrl (or Shift for ranges) to select multiple, then click Attach.</div>
                 </div>
                 <div class="field" style="flex:0 0 auto; align-self:flex-end;">
-                    <button type="submit" class="btn primary">Attach</button>
+                    <button type="submit" class="btn primary">Attach selected</button>
                 </div>
             </div>
         </form>

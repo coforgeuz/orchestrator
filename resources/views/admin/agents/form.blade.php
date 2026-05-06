@@ -36,12 +36,18 @@
 
         <div class="row">
             <div class="field full">
-                <label>Class override (FQCN)</label>
-                <input type="text" name="class_override" id="class-override"
-                       value="{{ old('class_override', $agent->class_override) }}"
-                       placeholder="(auto-filled from selected role)">
-                <div class="help" id="class-help">
-                    Leave blank to use the role's default class. Auto-filled when you change the role.
+                <label>
+                    <input type="checkbox" id="class-override-toggle"
+                           @checked(old('class_override', $agent->class_override))>
+                    Use a custom Agent subclass
+                </label>
+                <div id="class-override-wrap" style="margin-top:8px; display:none;">
+                    <input type="text" name="class_override" id="class-override"
+                           value="{{ old('class_override', $agent->class_override) }}"
+                           placeholder="App\Agents\Roles\YourCustomAgent">
+                    <div class="help" id="class-help">
+                        Fully-qualified class name. Leave the checkbox off to use the role's default class.
+                    </div>
                 </div>
             </div>
         </div>
@@ -74,54 +80,45 @@
 (function () {
     const select = document.getElementById('role-select');
     const input  = document.getElementById('class-override');
-    const help   = document.getElementById('class-help');
+    const wrap   = document.getElementById('class-override-wrap');
+    const toggle = document.getElementById('class-override-toggle');
     const skillInput  = document.getElementById('skill-input');
     const skillHelp   = document.getElementById('skill-help');
     const skillButton = document.getElementById('load-default-skill');
     const defaultSkills = @json($defaultSkillMap);
-
-    const knownDefaults = new Set(
-        Array.from(select.options).map(o => o.dataset.defaultClass).filter(Boolean)
-    );
     const defaultSkillBodies = new Set(Object.values(defaultSkills));
-
-    function defaultForCurrentRole() {
-        const opt = select.options[select.selectedIndex];
-        return opt ? (opt.dataset.defaultClass || '') : '';
-    }
 
     function defaultSkillForCurrentRole() {
         return defaultSkills[select.value] || '';
     }
 
-    function render() {
-        const def = defaultForCurrentRole();
-        if (def) {
-            help.innerHTML = "Default for this role: <code>" + def + "</code>. Override only if you need a custom subclass.";
+    function syncOverride() {
+        if (toggle.checked) {
+            wrap.style.display = 'block';
+            input.disabled = false;
         } else {
-            help.innerHTML = "This role uses the base <code>App\\Agents\\Agent</code> class. Override only if you have a custom subclass.";
-        }
-
-        const hasDefaultSkill = !!defaultSkillForCurrentRole();
-        skillButton.style.display = hasDefaultSkill ? 'inline-block' : 'none';
-        if (hasDefaultSkill) {
-            skillHelp.textContent = "A bundled default skill is available for this role — click \"Load default for role\" to populate.";
-        } else {
-            skillHelp.textContent = "The full system prompt the agent runs with. Markdown-friendly.";
+            wrap.style.display = 'none';
+            input.disabled = true;
+            input.value = '';
         }
     }
 
+    function renderSkillHint() {
+        const hasDefaultSkill = !!defaultSkillForCurrentRole();
+        skillButton.style.display = hasDefaultSkill ? 'inline-block' : 'none';
+        skillHelp.textContent = hasDefaultSkill
+            ? "A bundled default skill is available for this role — click \"Load default for role\" to populate."
+            : "The full system prompt the agent runs with. Markdown-friendly.";
+    }
+
+    toggle.addEventListener('change', syncOverride);
+
     select.addEventListener('change', function () {
-        const def = defaultForCurrentRole();
-        if (input.value === '' || knownDefaults.has(input.value)) {
-            input.value = def;
-        }
-        // Auto-fill skill only when empty or still holds a previous default — never overwrite custom edits.
         const skillDef = defaultSkillForCurrentRole();
         if (skillDef && (skillInput.value.trim() === '' || defaultSkillBodies.has(skillInput.value.trim()))) {
             skillInput.value = skillDef;
         }
-        render();
+        renderSkillHint();
     });
 
     skillButton.addEventListener('click', function () {
@@ -133,7 +130,8 @@
         skillInput.value = def;
     });
 
-    render();
+    syncOverride();
+    renderSkillHint();
 })();
 </script>
 @endsection
