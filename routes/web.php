@@ -1,7 +1,38 @@
 <?php
 
+declare(strict_types=1);
+
+use App\Http\Controllers\Admin\AgentController;
+use App\Http\Controllers\Admin\AiDriverController;
+use App\Http\Controllers\Admin\DashboardController;
+use App\Http\Controllers\Admin\ProjectController;
+use App\Http\Controllers\Admin\SettingController;
+use App\Http\Controllers\Admin\TrackerConfigController;
+use App\Http\Controllers\Auth\LoginController;
 use Illuminate\Support\Facades\Route;
 
-Route::get('/', function () {
-    return view('welcome');
+Route::redirect('/', '/admin');
+
+Route::get('/login', [LoginController::class, 'show'])->name('login');
+Route::post('/login', [LoginController::class, 'store']);
+Route::post('/logout', [LoginController::class, 'destroy'])->name('logout');
+
+Route::middleware('auth')->prefix('admin')->name('admin.')->group(function (): void {
+    Route::get('/', [DashboardController::class, 'index'])->name('dashboard');
+
+    Route::resource('settings', SettingController::class)->except(['show']);
+    Route::resource('drivers', AiDriverController::class)->except(['show']);
+    Route::resource('trackers', TrackerConfigController::class)->except(['show']);
+
+    Route::resource('projects', ProjectController::class);
+    Route::post('projects/{project}/paths', [ProjectController::class, 'addPath'])->name('projects.paths.store');
+    Route::delete('projects/{project}/paths/{path}', [ProjectController::class, 'removePath'])->name('projects.paths.destroy');
+    Route::post('projects/{project}/agents', [ProjectController::class, 'attachAgent'])->name('projects.agents.store');
+    Route::delete('projects/{project}/agents/{agent}', [ProjectController::class, 'detachAgent'])->name('projects.agents.destroy');
+
+    Route::post('agents/seed-defaults', [AgentController::class, 'seedDefaults'])->name('agents.seed-defaults');
+    Route::resource('agents', AgentController::class);
+    Route::post('agents/{agent}/identities', [AgentController::class, 'storeIdentity'])->name('agents.identities.store');
+    Route::put('agents/{agent}/identities/{identity}', [AgentController::class, 'updateIdentity'])->name('agents.identities.update');
+    Route::delete('agents/{agent}/identities/{identity}', [AgentController::class, 'destroyIdentity'])->name('agents.identities.destroy');
 });

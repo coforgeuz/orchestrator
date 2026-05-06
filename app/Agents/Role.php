@@ -4,13 +4,16 @@ declare(strict_types=1);
 
 namespace App\Agents;
 
+use App\Agents\Roles\CyberSecurityEngineerAgent;
+use App\Agents\Roles\ProjectManagerAgent;
+
 /**
  * Canonical list of agent roles. Used everywhere a role identifier is
- * needed — config keys, plan items, agent factory lookups — so we never
- * pass freeform strings around.
+ * needed.
  *
- * Adding a role: append a case here, register a config block in
- * config/agents.php under the same string value.
+ * Adding a role: append a case here. If the role has a dedicated agent
+ * subclass (structured output, custom planning, …), wire it in
+ * defaultClass() so new agents pick the right class automatically.
  */
 enum Role: string
 {
@@ -52,5 +55,32 @@ enum Role: string
             self::Qa             => '[QA]',
             self::Security       => '[SEC]',
         };
+    }
+
+    /**
+     * The dedicated Agent subclass for this role, or null when the
+     * plain base Agent is enough. Used as the fallback when an
+     * agent's `class_override` column is blank, and exposed to the
+     * admin form so the field auto-fills on role change.
+     */
+    public function defaultClass(): ?string
+    {
+        return match ($this) {
+            self::ProjectManager => ProjectManagerAgent::class,
+            self::Security       => CyberSecurityEngineerAgent::class,
+            default              => null,
+        };
+    }
+
+    /**
+     * @return array<string, string|null> role value => default FQCN (or null)
+     */
+    public static function defaultClassMap(): array
+    {
+        $out = [];
+        foreach (self::cases() as $case) {
+            $out[$case->value] = $case->defaultClass();
+        }
+        return $out;
     }
 }

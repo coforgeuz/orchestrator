@@ -4,38 +4,32 @@ declare(strict_types=1);
 
 namespace App\Support;
 
+use App\Models\Project;
 use RuntimeException;
 
 /**
- * Resolves a Jira project key (e.g. "TODO") to the absolute path of the
- * working directory the agents should operate in. Per-project overrides
- * win over the default; no path is ever hardcoded in the orchestrator.
+ * Resolves a Project (DB-backed) to the absolute path of the working
+ * directory the agents should operate in. A project may have multiple
+ * paths (monorepo / multi-repo); we return the one flagged is_default,
+ * or the first one if none is flagged.
  */
 final class ProjectResolver
 {
-    public function __construct(
-        private readonly ?string $defaultPath,
-        private readonly array $paths,
-    ) {}
-
-    public function resolve(string $jiraProjectKey): string
+    public function resolve(Project $project): string
     {
-        $key = strtoupper($jiraProjectKey);
+        $row = $project->defaultPath();
 
-        $path = $this->paths[$key] ?? $this->defaultPath;
-
-        if (! is_string($path) || $path === '') {
+        if ($row === null) {
             throw new RuntimeException(
-                "No working-directory configured for Jira project '{$key}'. "
-                . "Set TARGET_PROJECT_PATH in .env or add an entry to config/projects.php."
+                "Project '{$project->name}' has no paths configured. Add one with `php artisan ai:project:path:add`."
             );
         }
 
-        $expanded = $this->expand($path);
+        $expanded = $this->expand((string) $row->path);
 
         if (! is_dir($expanded)) {
             throw new RuntimeException(
-                "Working directory '{$expanded}' (resolved for project '{$key}') does not exist."
+                "Working directory '{$expanded}' (resolved for project '{$project->name}') does not exist."
             );
         }
 
@@ -50,7 +44,6 @@ final class ProjectResolver
                 $path = $home . substr($path, 1);
             }
         }
-
         return $path;
     }
 }

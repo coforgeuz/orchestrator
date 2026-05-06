@@ -1,74 +1,72 @@
 # ai-team
 
-Multi-agent task runner. Polls a tracker (Jira / Trello / ClickUp) for tasks
-assigned to you, has a PM agent break each task into a plan, dispatches role
-agents (backend / frontend / qa / security) to execute it inside your target
-repo, opens a PR, and moves the issue through the workflow — all on a Laravel
-queue.
+Multi-agent task runner. Polls one or more trackers (Jira / Trello / ClickUp)
+for tasks assigned to the configured account, has a PM agent break each task
+into a plan, dispatches role agents (backend / frontend / qa / security) to
+execute it inside the project's working directory, opens a PR, and moves the
+issue through the workflow — all on a Laravel queue.
+
+All ai-team configuration lives in the database (no `.env` editing required
+after bootstrap). Multiple projects, multiple Jira workspaces, and per-agent
+tracker identities are first-class.
 
 ## How it works
 
 ```
-Tracker (Jira) ──poll──► TaskPoller ──► Orchestrator ──► PM agent ──► PlanItems
-                                                                       │
-                                                          (per subtask)│
-                                                                       ▼
-                                              RunAgentTask ──► role agent (CLI/API)
-                                                       │           │
-                                                       │           └─ writes files
-                                                       ▼
-                                              FinalizeRun ──► open PR, comment, transition
+Project (DB) ──► TaskPoller ──► Orchestrator ──► PM agent ──► PlanItems
+                                                                   │
+                                                      (per subtask)│
+                                                                   ▼
+                                          RunAgentTask ──► role agent (CLI/API)
+                                                   │           │
+                                                   │           └─ writes files
+                                                   ▼
+                                          FinalizeRun ──► open PR, comment, transition
 ```
 
 Key behaviours:
 
+- **Multi-project polling**: every tick, the poller iterates every enabled
+  `projects` row and asks its tracker for the open queue.
+- **Multi-Jira**: `tracker_configs` rows hold workspace credentials; multiple
+  projects can share one Jira workspace (each with its own project key) or
+  use distinct ones.
+- **Multiple paths per project**: a `Project` may have many `project_paths`
+  (e.g. monorepo + companion repo). One is flagged `is_default` for now.
+- **Per-agent tracker identities**: `agent_tracker_identities` lets each
+  agent post comments and accept assignments under its own Jira account.
 - **Returned tasks**: when an issue moves back to To Do, the PM only sees
   comments added since the previous run.
 - **Clarification pause**: any agent can emit
   `[NEEDS_CLARIFICATION] … [/NEEDS_CLARIFICATION]`. The worker posts a
   `[PM]`/`[BE]`/`[FE]`/`[QA]`/`[SEC]` comment to the tracker, marks the run
-  paused, and cascades the pause to siblings. Moving the issue back to To Do
-  resumes the awaiting subtasks; the new comments are surfaced in the prompt.
-- **Status updates**: every transition (To Do → In Progress → Review) and
-  unassign is mirrored as both a tracker comment and a `[ai-team]` log line.
-- **Tracker-agnostic**: orchestration depends on the `TaskTracker` port
-  only. Swap providers by setting `TRACKER` in `.env`.
-- **Driver-agnostic**: agents shell out to `claude` / `gemini` CLIs by
-  default, or use Prism for HTTP-based providers. Mix per role via
-  `AGENT_*_DRIVER` envs.
+  paused, and cascades the pause to siblings.
 
 ## Project layout
 
 ```
-.claude/skills/          one .md per role — system prompts + JSON output schema
+.claude/skills/          (empty — agent skills now live in agents.skill)
 app/
-  AI/                    LLM drivers (CLI, Prism), provider resolver
+  AI/                    LLM drivers (CLI, Prism), DB-backed ProviderResolver
   Agents/                Role enum, AgentFactory, base Agent + role classes
-    Outputs/             strict DTOs (PlanOutput, EngineerOutput, QaOutput, SecurityOutput) + OutputParser
+    Outputs/             strict DTOs + OutputParser
     Roles/               ProjectManagerAgent, CyberSecurityEngineerAgent
-  Console/Commands/      task:poll command
-  GitHub/                Branch naming, PR opening (shells out to gh)
+  Console/Commands/      task:poll + ai:* CRUD commands
+  GitHub/                Branch naming, PR opening
   Jira/                  ADF flattener, JQL builder
-  Models/                Run, TaskRun, AgentMessage, SeenTask
-  Orchestration/
-    Orchestrator.php       starts/resumes runs, dispatches workers
-    PromptComposer.php     PM + worker prompt strings
-    DependencyChecker.php  per-subtask "is upstream done?"
-    Jobs/RunAgentTask.php  worker job (one per subtask)
-    Jobs/FinalizeRun.php   finaliser (PR + comments + transition)
-  Providers/             AiTeamServiceProvider (DI bindings)
-  Support/               AiTeamLog (gated logger), ProjectResolver
+  Models/                Run, TaskRun, AgentMessage, SeenTask,
+                         AiSetting, AiDriver, TrackerConfig, Project,
+                         ProjectPath, Agent, AgentTrackerIdentity
+  Orchestration/         Orchestrator, PromptComposer, DependencyChecker, jobs
+  Providers/             AiTeamServiceProvider
+  Support/               AiTeamLog, ProjectResolver, Settings
   Tasks/
-    Contracts/             TaskTracker, TrackerRegistry ports
-    Trackers/Jira|Trello|ClickUp/  adapters
-    TaskPoller.php         one tick of the poll loop
-    TaskItem.php, TaskComment.php  value objects
-config/
-  agents.php             role definitions + system prompts
-  ai.php                 LLM driver registry
-  trackers.php           tracker registry, status names
-  projects.php           project key → working dir
-database/migrations/     seen_tasks, runs, task_runs, agent_messages
+    Contracts/             TaskTracker, TrackerRegistry
+    Trackers/              JiraTracker etc.
+    TaskPoller.php
+database/migrations/     +ai_settings, ai_drivers, tracker_configs, projects,
+                         project_paths, agents, agent_tracker_identities,
+                         agent_project; runs.project_id
 ```
 
 ## Setup
@@ -80,92 +78,98 @@ php artisan key:generate
 php artisan migrate
 ```
 
-Fill in `.env`:
+If you previously had ai-team configured via `.env`, run the one-time import:
 
-```
-# tracker
-TRACKER=jira
-JIRA_BASE_URL=https://<your>.atlassian.net
-JIRA_EMAIL=you@example.com
-JIRA_API_TOKEN=<token>
-JIRA_PROJECT_KEY=KAN
-
-# where the agents work
-TARGET_PROJECT_PATH=/abs/path/to/repo
-
-# AI driver (cli or api)
-AI_MODE=cli
-AI_DEFAULT_DRIVER=claude-cli
-CLAUDE_BINARY=claude          # or absolute path
-
-# auth for the github CLI (used for PRs): gh auth login outside this repo
+```bash
+php artisan ai:bootstrap
 ```
 
-Per-project working dirs (override the default per Jira project key) live in
-`config/projects.php`.
+This reads existing JIRA/AI keys plus `.claude/skills/<role>/SKILL.md` files
+and seeds `ai_drivers`, `tracker_configs`, the default `Project`, its path,
+all role agents (with skills as text), per-role identities, and the
+`ai_settings` knobs. After that, the env keys are dead and can be removed
+from `.env`.
+
+## Configuration
+
+Everything is managed via artisan:
+
+```bash
+php artisan ai:list                                 # show current config
+php artisan ai:setting <key> <value?>               # get or set a setting
+
+php artisan ai:driver:add claude-cli --transport=cli --binary=claude --args=-p --default
+php artisan ai:driver:add claude-api --transport=api --provider=anthropic --model=claude-opus-4-7 --api-key=...
+
+php artisan ai:tracker:add jira-main --type=jira \
+    --base-url=https://acme.atlassian.net --email=svc@acme.com --token=... --account-id=...
+
+php artisan ai:project:add backend --tracker=jira-main --key=KAN --path=/abs/path/repo
+php artisan ai:project:path:add backend /abs/path/companion --label=fe
+
+php artisan ai:agent:add be-default --role=backend --skill-file=path/to/skill.md
+php artisan ai:agent:assign be-default backend
+php artisan ai:agent:identity be-default jira-main --email=be@acme.com --token=... --account-id=...
+```
+
+### Same Jira, multiple paths
+
+Create one `tracker_config`. Create one `Project` bound to that tracker
+config with the Jira project key. Add multiple `project_paths` to it.
+
+### Different Jiras, different projects
+
+Create one `tracker_config` per workspace. Create a `Project` per workspace
++ Jira project key, each with its own paths and assigned agents.
 
 ## Run
-
-Two long-running processes:
 
 ```bash
 # 1. queue worker (long timeout — agents take minutes)
 php artisan queue:work --timeout=1800
 
-# 2. tracker poller (polls every 5s by default)
+# 2. tracker poller — iterates all enabled projects each tick
 php artisan task:poll
+php artisan task:poll --once          # single tick, then exit
+php artisan task:poll --interval=15   # override poll interval
 ```
 
-Useful flags:
+## Settings (ai_settings table)
 
-```bash
-php artisan task:poll --once              # single tick, then exit
-php artisan task:poll --tracker=trello    # override active tracker
-php artisan task:poll --interval=15       # seconds between ticks
-```
+| key                    | default      | what it does                                           |
+| ---------------------- | ------------ | ------------------------------------------------------ |
+| `logging_enabled`      | `1`          | toggle structured `[ai-team]` log output                |
+| `job_timeout`          | `1800`       | per-job worker timeout (seconds)                       |
+| `log_output_max`       | `4000`       | bytes of agent output kept inline in laravel.log       |
+| `status_in_progress`   | `In Progress`| target status when picking up a task                   |
+| `status_review`        | `Review`     | target status when finalising a run                    |
+| `poll_interval`        | `5`          | default seconds between poll ticks                     |
 
-## Logs
-
-Structured `[ai-team]` entries land in `storage/logs/laravel.log`. Toggle with
-`AI_TEAM_LOG_ENABLED=false`. Output of each agent is logged on completion,
-truncated to `AI_TEAM_LOG_OUTPUT_MAX` bytes (full output is on `task_runs.output`).
-
-What gets logged:
-
-- `poller picked up task` — new or returned issue dispatched
-- `run starting`, `task transitioned`, `transition comment posted`
-- `PM planning`, `PM produced plan`, `PM delegated subtask`
-- `worker took task`, `worker executing agent`, `worker completed task` (with output)
-- `clarification posted`, `run paused for clarification`, `resuming paused run`
-- `finaliser transitioned issue`, `finaliser unassigned issue`, `run finalised`
-
-## Tuning knobs
-
-| env                     | default | what it does                                               |
-| ----------------------- | ------- | ---------------------------------------------------------- |
-| `AI_TEAM_JOB_TIMEOUT`   | 1800    | per-job worker timeout (seconds)                           |
-| `DB_QUEUE_RETRY_AFTER`  | 1900    | must exceed `AI_TEAM_JOB_TIMEOUT` or jobs requeue mid-run  |
-| `JIRA_HTTP_TIMEOUT`     | 60      | Jira API request timeout; client also retries 3× transient |
-| `AI_TEAM_LOG_OUTPUT_MAX`| 4000    | bytes of agent output kept inline in laravel.log           |
-| `CLAUDE_CLI_TIMEOUT`    | 600     | per-invocation CLI timeout (must be < `AI_TEAM_JOB_TIMEOUT`)|
+The only env var the runtime still reads is `DB_QUEUE_RETRY_AFTER` (must
+exceed `job_timeout`).
 
 ## Adding a role
 
 1. Add a case to `App\Agents\Role` (and a comment prefix in `commentPrefix()`).
-2. Drop a `.claude/skills/<role>.md` skill file with the system prompt + a strict JSON output contract (use the existing files as templates).
-3. Add an `app/Agents/Outputs/<Role>Output.php` DTO and a branch in `OutputParser`.
-4. Register the role in `config/agents.php` (`'system' => $skill('<role>')`).
-5. The PM may now plan subtasks for that role — no orchestrator change needed.
+2. Add an `app/Agents/Outputs/<Role>Output.php` DTO and a branch in `OutputParser`.
+3. Run `php artisan ai:agent:add <name> --role=<new-role> --skill-file=...`
+   and assign it to the projects that need it.
 
 ## Adding a tracker
 
-1. Implement `App\Tasks\Contracts\TaskTracker` (see `JiraTracker` for shape).
-2. Register it in `config/trackers.php` with its constructor options.
-3. Set `TRACKER=<name>` in `.env`. Done.
+1. Implement `App\Tasks\Contracts\TaskTracker` (see `JiraTracker`).
+2. Add a branch in `App\Tasks\TrackerManager::for()` for the new `type`.
+3. `php artisan ai:tracker:add <name> --type=<new-type> ...`.
 
 ## Data model
 
-- `seen_tasks` — per-task fingerprint so we don't re-process an unchanged issue.
-- `runs` — one row per execution; holds the issue payload snapshot, the PM's plan, status, summary, PR url.
-- `task_runs` — one row per subtask in the plan, with `depends_on`, `status`, `output`.
-- `agent_messages` — append-only log of agent outputs and system events per run.
+- `ai_settings` — KV runtime knobs.
+- `ai_drivers` — one row per driver (CLI binary or Prism API model).
+- `tracker_configs` — workspace-level tracker creds (Jira/Trello/ClickUp).
+- `projects` — name + tracker config + project key + per-project JQL/priority.
+- `project_paths` — one or more working dirs per project.
+- `agents` — name + role + skill prompt + driver + class override.
+- `agent_tracker_identities` — per-(agent, tracker) email/token/accountId.
+- `agent_project` — pivot.
+- `runs`, `task_runs`, `agent_messages`, `seen_tasks` — execution log
+  (unchanged; runs gained `project_id`).

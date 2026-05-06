@@ -15,6 +15,7 @@ class TaskRun extends Model
     public const STATUS_FAILED                 = 'failed';
     public const STATUS_BLOCKED                = 'blocked';
     public const STATUS_AWAITING_CLARIFICATION = 'awaiting_clarification';
+    public const STATUS_AWAITING_DELEGATION    = 'awaiting_delegation';
 
     protected $fillable = [
         'run_id',
@@ -23,6 +24,9 @@ class TaskRun extends Model
         'title',
         'description',
         'depends_on',
+        'delegated_to_role',
+        'delegated_from_task_run_id',
+        'delegation_question',
         'status',
         'output',
         'started_at',
@@ -38,5 +42,10 @@ class TaskRun extends Model
     public function run(): BelongsTo
     {
         return $this->belongsTo(Run::class);
+    }
+
+    public function delegatedFrom(): BelongsTo
+    {
+        return $this->belongsTo(TaskRun::class, 'delegated_from_task_run_id');
     }
 }

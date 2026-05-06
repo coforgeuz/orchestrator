@@ -13,6 +13,7 @@ use App\Models\TaskRun;
 use App\Orchestration\DependencyChecker;
 use App\Orchestration\PromptComposer;
 use App\Support\AiTeamLog;
+use App\Support\Settings;
 use App\Tasks\Contracts\TrackerRegistry;
 use App\Tasks\TaskComment;
 use App\Tasks\TaskItem;
@@ -21,36 +22,21 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use RuntimeException;
 use Throwable;
 
-/**
- * Runs a single subtask. The worker is responsible for waiting on its
- * dependencies (release-and-retry) and for dispatching the finalizer
- * once it's the last task to finish.
- */
 final class RunAgentTask implements ShouldQueue
 {
     use Dispatchable, Queueable, InteractsWithQueue, SerializesModels;
 
-    // With trigger-based dispatch (see dispatchReadyDependents) the
-    // release-and-retry loop is only a safety net for missed triggers.
-    // Keep enough wait window to cover the slowest agent + queue lag.
     public int $tries = 120;
 
-    /**
-     * Per-job worker timeout (seconds). Long because shelling out to
-     * claude/gemini CLIs routinely takes minutes. Must be < the queue
-     * connection's retry_after, otherwise the queue requeues the job
-     * mid-run and the worker SIGTERMs the process ("zsh: killed").
-     *
-     * Set via env in the constructor so AI_TEAM_JOB_TIMEOUT is honoured.
-     */
     public int $timeout;
 
     public function __construct(
         public readonly int $taskRunId,
     ) {
-        $this->timeout = (int) env('AI_TEAM_JOB_TIMEOUT', 1800);
+        $this->timeout = Settings::int('job_timeout', 1800);
     }
 
     public function handle(
@@ -72,23 +58,19 @@ final class RunAgentTask implements ShouldQueue
         }
 
         if (! $deps->isReady($task)) {
-            AiTeamLog::debug('[ai-team] worker waiting on dependencies', [
-                'run_id'      => $task->run_id,
-                'task_run_id' => $task->id,
-                'task_id'     => $task->task_id,
-                'role'        => $task->role,
-                'depends_on'  => $task->depends_on,
-            ]);
-            // Trigger-based dispatch should beat this loop in the common
-            // case; fall through to a long-spaced retry only as a
-            // safety net (120 tries × 30s = 60 min of slack).
             $this->release(30);
             return;
         }
 
+        $run = $task->run;
+        $project = $run->project;
+        if ($project === null) {
+            throw new RuntimeException("Run {$run->id} has no project — cannot resolve agents/tracker.");
+        }
+
         AiTeamLog::info('[ai-team] worker took task', [
-            'run_id'      => $task->run_id,
-            'issue_key'   => $task->run->issue_key,
+            'run_id'      => $run->id,
+            'issue_key'   => $run->issue_key,
             'task_run_id' => $task->id,
             'task_id'     => $task->task_id,
             'role'        => $task->role,
@@ -100,12 +82,11 @@ final class RunAgentTask implements ShouldQueue
             'started_at' => now(),
         ]);
 
-        $run = $task->run;
         $this->claimTicket($run, Role::from($task->role), $trackers);
 
         try {
             $item = $this->reconstructTaskItem($run);
-            $agent = $agents->make($task->role);
+            $agent = $agents->make($project, $task->role);
 
             AiTeamLog::info('[ai-team] worker executing agent', [
                 'run_id'      => $run->id,
@@ -132,13 +113,12 @@ final class RunAgentTask implements ShouldQueue
             $parsed = $parser->parse($role, $rawOutput);
 
             if ($parsed->needsClarification) {
-                $this->pauseForClarification(
-                    $task,
-                    $run,
-                    $rawOutput,
-                    (string) $parsed->question,
-                    $trackers,
-                );
+                $this->pauseForClarification($task, $run, $rawOutput, (string) $parsed->question, $trackers);
+                return;
+            }
+
+            if ($parsed->needsDelegation && $parsed->delegationTarget !== null) {
+                $this->pauseForDelegation($task, $run, $rawOutput, $parsed->delegationTarget, (string) $parsed->question, $trackers);
                 return;
             }
 
@@ -156,13 +136,19 @@ final class RunAgentTask implements ShouldQueue
                 'task_id'       => $task->task_id,
                 'role'          => $task->role,
                 'output_length' => strlen($renderedOutput),
-                'duration_ms'   => $task->started_at
-                    ? (int) (now()->diffInMilliseconds($task->started_at))
-                    : null,
                 'output'        => $this->truncateOutput($renderedOutput),
             ]);
 
             $this->postCompletionComment($task, $run, $role, $renderedOutput, $trackers);
+
+            // If this TaskRun is itself a delegate (was kicked off because
+            // an upstream agent delegated to this role), don't fan out or
+            // finalise — instead, hand the ticket back to the delegator.
+            if ($task->delegated_from_task_run_id !== null) {
+                $this->returnToDelegator($task, $run, $trackers);
+                return;
+            }
+
             $this->dispatchReadyDependents($task, $deps);
         } catch (Throwable $e) {
             $task->update([
@@ -186,16 +172,6 @@ final class RunAgentTask implements ShouldQueue
         $this->maybeFinalise($task->run);
     }
 
-    /**
-     * Trigger-based dispatch: after this task completes, kick any sibling
-     * that lists it in `depends_on` and is now fully unblocked. The
-     * orchestrator's initial dispatch only sends tasks with no deps, so
-     * the rest of the DAG flows from completions like this.
-     *
-     * Assignment is NOT done here. Each worker self-claims the ticket
-     * in handle() the moment it actually starts running, which handles
-     * parallel dispatches correctly without "first wins" guesswork.
-     */
     private function dispatchReadyDependents(TaskRun $justFinished, DependencyChecker $deps): void
     {
         $candidates = TaskRun::where('run_id', $justFinished->run_id)
@@ -205,44 +181,20 @@ final class RunAgentTask implements ShouldQueue
 
         foreach ($candidates as $dep) {
             $depList = $dep->depends_on ?? [];
-            if (! in_array($justFinished->task_id, $depList, true)) {
-                continue;
-            }
-            if (! $deps->isReady($dep)) {
-                continue;
-            }
-
-            AiTeamLog::info('[ai-team] dispatching unblocked dependent', [
-                'run_id'      => $justFinished->run_id,
-                'task_run_id' => $dep->id,
-                'task_id'     => $dep->task_id,
-                'role'        => $dep->role,
-                'unblocked_by' => $justFinished->task_id,
-            ]);
+            if (! in_array($justFinished->task_id, $depList, true)) continue;
+            if (! $deps->isReady($dep)) continue;
 
             self::dispatch($dep->id);
         }
     }
 
-    /**
-     * Self-claim: as soon as a worker actually picks up the task, point
-     * the tracker ticket at this agent. Done at pickup time (not at
-     * dispatch time) so the assignee field reflects who is *currently
-     * working*, not who was queued. Best-effort: tracker failures must
-     * not abort the run — if assignment can't be persisted, the agent
-     * still runs.
-     */
     private function claimTicket(Run $run, Role $worker, TrackerRegistry $trackers): void
     {
-        $trackerName = (string) data_get($run->issue_payload, 'tracker', 'jira');
+        $project = $run->project;
+        if ($project === null) return;
 
         try {
-            $trackers->get($trackerName)->assign($run->issue_key, $worker, $worker);
-            AiTeamLog::info('[ai-team] worker claimed ticket', [
-                'run_id'    => $run->id,
-                'issue_key' => $run->issue_key,
-                'role'      => $worker->value,
-            ]);
+            $trackers->for($project)->assign($run->issue_key, $worker, $worker);
         } catch (Throwable $e) {
             AiTeamLog::warning(
                 "[ai-team] failed to claim {$run->issue_key} as {$worker->value}: {$e->getMessage()}",
@@ -251,12 +203,6 @@ final class RunAgentTask implements ShouldQueue
         }
     }
 
-    /**
-     * Post the agent's final output as a comment authored by that
-     * agent's tracker account. Best-effort: tracker failures must not
-     * leave the task in an inconsistent state — DB row is already
-     * COMPLETED at this point.
-     */
     private function postCompletionComment(
         TaskRun $task,
         Run $run,
@@ -264,18 +210,14 @@ final class RunAgentTask implements ShouldQueue
         string $output,
         TrackerRegistry $trackers,
     ): void {
+        $project = $run->project;
+        if ($project === null) return;
+
         $prefix = $role->commentPrefix();
         $body = "{$prefix} Subtask {$task->task_id} ({$task->title}) — done.\n\n{$output}";
-        $trackerName = (string) data_get($run->issue_payload, 'tracker', 'jira');
 
         try {
-            $trackers->get($trackerName)->addComment($run->issue_key, $body, $role);
-            AiTeamLog::info('[ai-team] completion comment posted', [
-                'run_id'      => $run->id,
-                'issue_key'   => $run->issue_key,
-                'task_run_id' => $task->id,
-                'role'        => $role->value,
-            ]);
+            $trackers->for($project)->addComment($run->issue_key, $body, $role);
         } catch (Throwable $e) {
             AiTeamLog::warning(
                 "[ai-team] failed to post completion comment on {$run->issue_key}: {$e->getMessage()}",
@@ -292,8 +234,7 @@ final class RunAgentTask implements ShouldQueue
 
         if (! $remaining) {
             AiTeamLog::info('[ai-team] all subtasks done, dispatching finaliser', [
-                'run_id'    => $run->id,
-                'issue_key' => $run->issue_key,
+                'run_id' => $run->id, 'issue_key' => $run->issue_key,
             ]);
             FinalizeRun::dispatch($run->id);
         }
@@ -312,15 +253,10 @@ final class RunAgentTask implements ShouldQueue
               . 'Reply on this task and move it back to To Do to resume.';
 
         try {
-            $trackerName = (string) data_get($run->issue_payload, 'tracker', 'jira');
-            $trackers->get($trackerName)->addComment($run->issue_key, $body, $role);
-            AiTeamLog::info('[ai-team] clarification posted', [
-                'run_id'      => $run->id,
-                'issue_key'   => $run->issue_key,
-                'task_run_id' => $task->id,
-                'role'        => $task->role,
-                'prefix'      => $prefix,
-            ]);
+            $project = $run->project;
+            if ($project !== null) {
+                $trackers->for($project)->addComment($run->issue_key, $body, $role);
+            }
         } catch (Throwable $e) {
             AiTeamLog::warning(
                 "[ai-team] failed to post clarification on {$run->issue_key}: {$e->getMessage()}",
@@ -334,9 +270,6 @@ final class RunAgentTask implements ShouldQueue
             'finished_at' => null,
         ]);
 
-        // Cascade-pause: any sibling that hasn't finished yet would otherwise
-        // burn through its retry budget on dep-checks while we wait for the
-        // human. Running tasks are left alone — they'll finish on their own.
         $run->tasks()
             ->where('id', '!=', $task->id)
             ->whereNotIn('status', [
@@ -354,34 +287,122 @@ final class RunAgentTask implements ShouldQueue
             'author'      => 'system',
             'body'        => "Run paused: {$task->role} requested clarification.\n\n{$question}",
         ]);
-
-        AiTeamLog::info('[ai-team] run paused for clarification', [
-            'run_id'      => $run->id,
-            'issue_key'   => $run->issue_key,
-            'task_run_id' => $task->id,
-            'role'        => $task->role,
-        ]);
     }
 
     /**
-     * Cap agent output in log entries so a 100KB diff doesn't drown the
-     * log file. The full output is still persisted on the task_runs row.
+     * The current agent has asked another role to step in. Mark the
+     * agent's TaskRun as awaiting_delegation, post a comment, and
+     * reassign the ticket to the target role's tracker user. The
+     * orchestrator will spawn the delegate's TaskRun the next time
+     * the poller picks the (reassigned) ticket up.
      */
+    private function pauseForDelegation(
+        TaskRun $task,
+        Run $run,
+        string $output,
+        Role $target,
+        string $question,
+        TrackerRegistry $trackers,
+    ): void {
+        $role = Role::from($task->role);
+        $prefix = $role->commentPrefix();
+        $body = "{$prefix} Delegating subtask {$task->task_id} ({$task->title}) to {$target->value}:\n\n{$question}";
+
+        $task->update([
+            'status'              => TaskRun::STATUS_AWAITING_DELEGATION,
+            'delegated_to_role'   => $target->value,
+            'delegation_question' => $question,
+            'output'              => $output,
+            'finished_at'         => null,
+        ]);
+
+        $run->update(['status' => Run::STATUS_PAUSED]);
+
+        AgentMessage::create([
+            'run_id'      => $run->id,
+            'task_run_id' => $task->id,
+            'author'      => 'system',
+            'body'        => "Run paused: {$role->value} delegated to {$target->value}.\n\n{$question}",
+        ]);
+
+        $project = $run->project;
+        if ($project === null) return;
+
+        $tracker = $trackers->for($project);
+        try {
+            $tracker->addComment($run->issue_key, $body, $role);
+        } catch (Throwable $e) {
+            AiTeamLog::warning(
+                "[ai-team] failed to post delegation on {$run->issue_key}: {$e->getMessage()}",
+                ['run_id' => $run->id, 'task_run_id' => $task->id, 'exception' => $e::class]
+            );
+        }
+
+        try {
+            $tracker->assign($run->issue_key, $target, $role);
+            AiTeamLog::info('[ai-team] delegation reassigned ticket', [
+                'run_id'    => $run->id,
+                'issue_key' => $run->issue_key,
+                'from'      => $role->value,
+                'to'        => $target->value,
+            ]);
+        } catch (Throwable $e) {
+            AiTeamLog::warning("[ai-team] failed to reassign {$run->issue_key} for delegation: {$e->getMessage()}", [
+                'run_id' => $run->id, 'exception' => $e::class,
+            ]);
+        }
+    }
+
+    /**
+     * Called when a delegate-mode TaskRun completes. Reassigns the Jira
+     * ticket back to the delegator's role so the poller picks it up
+     * and the orchestrator can resume the delegator with the delegate's
+     * output now available in agent_messages.
+     */
+    private function returnToDelegator(TaskRun $delegate, Run $run, TrackerRegistry $trackers): void
+    {
+        $delegator = $delegate->delegatedFrom;
+        if ($delegator === null) return;
+
+        $delegatorRole = Role::tryFrom($delegator->role);
+        if ($delegatorRole === null) return;
+
+        $project = $run->project;
+        if ($project === null) return;
+
+        $tracker = $trackers->for($project);
+
+        AgentMessage::create([
+            'run_id'      => $run->id,
+            'task_run_id' => $delegator->id,
+            'author'      => 'system',
+            'body'        => "Delegate {$delegate->role} finished — handing back to {$delegator->role}.",
+        ]);
+
+        try {
+            $tracker->assign($run->issue_key, $delegatorRole, Role::from($delegate->role));
+            AiTeamLog::info('[ai-team] delegate returning ticket to delegator', [
+                'run_id'    => $run->id,
+                'issue_key' => $run->issue_key,
+                'from'      => $delegate->role,
+                'to'        => $delegator->role,
+            ]);
+        } catch (Throwable $e) {
+            AiTeamLog::warning("[ai-team] failed to return {$run->issue_key} to delegator: {$e->getMessage()}", [
+                'run_id' => $run->id, 'exception' => $e::class,
+            ]);
+        }
+    }
+
     private function truncateOutput(string $output): string
     {
-        $max = (int) env('AI_TEAM_LOG_OUTPUT_MAX', 4000);
+        $max = Settings::int('log_output_max', 4000);
         if ($max <= 0 || strlen($output) <= $max) {
             return $output;
         }
-
         return substr($output, 0, $max) . "\n…[truncated " . (strlen($output) - $max) . ' bytes]';
     }
 
-    /**
-     * Rehydrate a TaskItem from runs.issue_payload. Persisting the payload
-     * at run start avoids re-fetching from the tracker every time a
-     * worker job runs.
-     */
     private function reconstructTaskItem(Run $run): TaskItem
     {
         $p = $run->issue_payload ?? [];

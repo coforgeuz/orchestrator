@@ -6,6 +6,7 @@ namespace App\Console\Commands;
 
 use App\Orchestration\Contracts\TaskOrchestrator;
 use App\Support\AiTeamLog;
+use App\Support\Settings;
 use App\Tasks\Contracts\TrackerRegistry;
 use App\Tasks\TaskPoller;
 use Illuminate\Console\Attributes\Description;
@@ -14,45 +15,34 @@ use Illuminate\Console\Command;
 use Throwable;
 
 #[Signature('task:poll
-    {--tracker= : Tracker name (jira, trello, clickup). Defaults to config(trackers.default).}
     {--once : Run a single poll tick instead of looping.}
-    {--interval=5 : Seconds between ticks when looping.}')]
-#[Description('Poll the active task tracker for assigned open tasks and dispatch the agent team.')]
+    {--interval= : Seconds between ticks when looping. Defaults to ai_settings.poll_interval (5).}')]
+#[Description('Poll all enabled projects for open tasks and dispatch the agent team.')]
 final class TaskPollCommand extends Command
 {
-    public function handle(TrackerRegistry $registry, TaskOrchestrator $orchestrator): int
+    public function handle(TrackerRegistry $trackers, TaskOrchestrator $orchestrator): int
     {
-        $trackerName = (string) $this->option('tracker') ?: null;
-        $tracker = $registry->get($trackerName);
-        $poller = new TaskPoller($tracker, $orchestrator);
+        $poller = new TaskPoller($trackers, $orchestrator);
 
-        $interval = (int) $this->option('interval');
+        $interval = (int) ($this->option('interval') ?: Settings::int('poll_interval', 5));
         $once = (bool) $this->option('once');
 
-        $this->components->info(sprintf(
-            'Polling tracker [%s] every %ds. Press Ctrl+C to stop.',
-            $tracker->name(),
-            $interval,
-        ));
+        $this->components->info("Polling every {$interval}s. Press Ctrl+C to stop.");
 
         do {
             try {
                 $count = $poller->tick();
                 if ($count > 0) {
-                    $this->line("[{$tracker->name()}] dispatched {$count} task(s).");
+                    $this->line("dispatched {$count} task(s).");
                 }
             } catch (Throwable $e) {
                 $this->components->error("Poll error: {$e->getMessage()}");
                 AiTeamLog::warning("[ai-team] poll error: {$e->getMessage()}", [
-                    'tracker'   => $tracker->name(),
                     'exception' => $e::class,
                 ]);
             }
 
-            if ($once) {
-                break;
-            }
-
+            if ($once) break;
             sleep(max(1, $interval));
         } while (true);
 

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Agents\Outputs;
 
+use App\Agents\Role;
+
 /**
  * Backend / frontend result. Same shape for both — distinct DTOs would
  * just bloat the callsites. Role context is preserved by the task_run row.
@@ -20,14 +22,19 @@ final class EngineerOutput extends AgentOutput
         public readonly string $summary,
         public readonly array $filesChanged,
         public readonly array $notes,
+        bool $needsDelegation = false,
+        ?Role $delegationTarget = null,
     ) {
-        parent::__construct($needsClarification, $question);
+        parent::__construct($needsClarification, $question, $needsDelegation, $delegationTarget);
     }
 
     public function toText(): string
     {
         if ($this->needsClarification) {
             return 'Needs clarification: ' . ($this->question ?? '');
+        }
+        if ($this->needsDelegation) {
+            return 'Delegating to ' . ($this->delegationTarget?->value ?? '?') . ': ' . ($this->question ?? '');
         }
 
         $files = $this->filesChanged === []

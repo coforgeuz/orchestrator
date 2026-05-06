@@ -108,6 +108,7 @@ final class PromptComposer
         $teamStatus = $this->teamStatus($run, $task);
         $upstream = $this->upstreamSummary($run, $task);
         $commentsBlock = $this->workerCommentsBlock($item, $task);
+        $delegationBlock = $this->delegationBlock($run, $task);
 
         return <<<PROMPT
             Task: {$item->id} — {$item->title}
@@ -123,11 +124,51 @@ final class PromptComposer
 
             Upstream agent output you can rely on:
             {$upstream}
-
+            {$delegationBlock}
             Original task context:
             {$item->description}
             {$commentsBlock}
             PROMPT;
+    }
+
+    /**
+     * If this TaskRun delegated to another agent (and that delegate has
+     * since produced output) OR is itself a delegate of an earlier
+     * TaskRun, expose the relevant chain so both sides have full context
+     * when they run.
+     */
+    private function delegationBlock(Run $run, TaskRun $task): string
+    {
+        $sections = [];
+
+        // Case A: this TaskRun is a delegate — show the delegator's
+        // request and any prior context the delegator built up.
+        if ($task->delegated_from_task_run_id !== null) {
+            $delegator = TaskRun::find($task->delegated_from_task_run_id);
+            if ($delegator !== null) {
+                $request = trim((string) $delegator->delegation_question);
+                $sections[] = "You were delegated this work by {$delegator->role}. Their request:\n{$request}";
+                if (trim((string) $delegator->output) !== '') {
+                    $sections[] = "{$delegator->role}'s prior partial output:\n" . trim((string) $delegator->output);
+                }
+            }
+        }
+
+        // Case B: this TaskRun previously delegated to others; surface every
+        // delegate's completed output so the resuming agent sees their answers.
+        $delegates = TaskRun::where('run_id', $run->id)
+            ->where('delegated_from_task_run_id', $task->id)
+            ->where('status', TaskRun::STATUS_COMPLETED)
+            ->orderBy('finished_at')
+            ->get();
+
+        foreach ($delegates as $d) {
+            $sections[] = "Delegate {$d->role} responded:\n" . trim((string) $d->output);
+        }
+
+        if ($sections === []) return '';
+
+        return "\n\nDelegation chain:\n" . implode("\n\n", $sections) . "\n";
     }
 
     /**

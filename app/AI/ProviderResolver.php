@@ -6,103 +6,97 @@ namespace App\AI;
 
 use App\AI\Contracts\LlmDriver;
 use App\AI\Contracts\ProviderRegistry;
+use App\Models\AiDriver;
 use Prism\Prism\Enums\Provider as PrismProvider;
 use RuntimeException;
 
 /**
- * Maps a config driver name (e.g. "claude-cli", "gemini-api") onto a
- * concrete LlmDriver. The agent layer asks the resolver and never knows
- * whether it's getting Prism or a CLI — that's the whole point of the
- * abstraction.
- *
- * Adding a new transport: implement LlmDriver, add a `transport` case in
- * make(). Adding a new model on an existing transport: just add a config
- * entry — no code change.
+ * Resolves a driver name to a concrete LlmDriver. Driver definitions
+ * live in the ai_drivers table; one row per provider/model. Adding
+ * a new model = `php artisan ai:driver:add`, no code change.
  */
 final class ProviderResolver implements ProviderRegistry
 {
     /** @var array<string, LlmDriver> */
     private array $cache = [];
 
-    public function __construct(
-        private readonly array $config,
-    ) {}
-
     public function resolve(?string $driverName = null): LlmDriver
     {
-        $name = $driverName !== null && $driverName !== ''
-            ? $driverName
-            : (string) ($this->config['default'] ?? '');
+        $name = $driverName !== null && $driverName !== '' ? $driverName : null;
 
-        if ($name === '') {
-            throw new RuntimeException('No AI driver configured. Set AI_DEFAULT_DRIVER in .env.');
+        if ($name === null) {
+            $default = AiDriver::query()->where('is_default', true)->where('enabled', true)->first()
+                ?? AiDriver::query()->where('enabled', true)->orderBy('id')->first();
+
+            if ($default === null) {
+                throw new RuntimeException('No default AI driver configured. Add one with `php artisan ai:driver:add`.');
+            }
+
+            $name = $default->name;
         }
 
         if (isset($this->cache[$name])) {
             return $this->cache[$name];
         }
 
-        $entry = $this->config['drivers'][$name] ?? null;
+        $row = AiDriver::query()->where('name', $name)->where('enabled', true)->first();
 
-        if (! is_array($entry)) {
-            throw new RuntimeException("Unknown AI driver '{$name}'. Check config/ai.php.");
+        if ($row === null) {
+            throw new RuntimeException("Unknown or disabled AI driver '{$name}'.");
         }
 
-        return $this->cache[$name] = $this->make($name, $entry);
+        return $this->cache[$name] = $this->make($row);
     }
 
-    private function make(string $name, array $entry): LlmDriver
+    private function make(AiDriver $row): LlmDriver
     {
-        return match ($entry['transport'] ?? null) {
-            'api' => $this->makeApi($name, $entry),
-            'cli' => $this->makeCli($name, $entry),
+        return match ($row->transport) {
+            'api' => $this->makeApi($row),
+            'cli' => $this->makeCli($row),
             default => throw new RuntimeException(
-                "Driver '{$name}' has invalid transport '" . ($entry['transport'] ?? 'null') . "'."
+                "Driver '{$row->name}' has invalid transport '{$row->transport}'."
             ),
         };
     }
 
-    private function makeApi(string $name, array $entry): PrismLlmDriver
+    private function makeApi(AiDriver $row): PrismLlmDriver
     {
-        $providerName = (string) ($entry['provider'] ?? '');
-        $provider = PrismProvider::tryFrom($providerName);
-
+        $provider = PrismProvider::tryFrom((string) $row->provider);
         if ($provider === null) {
-            throw new RuntimeException("Driver '{$name}' has unknown Prism provider '{$providerName}'.");
+            throw new RuntimeException("Driver '{$row->name}' has unknown Prism provider '{$row->provider}'.");
         }
 
-        $model = (string) ($entry['model'] ?? '');
-
+        $model = (string) $row->model;
         if ($model === '') {
-            throw new RuntimeException("Driver '{$name}' is missing a model.");
+            throw new RuntimeException("Driver '{$row->name}' is missing a model.");
         }
 
         $providerConfig = [];
-        if (! empty($entry['api_key'])) {
-            $providerConfig['api_key'] = (string) $entry['api_key'];
+        $key = (string) $row->api_key;
+        if ($key !== '') {
+            $providerConfig['api_key'] = $key;
         }
 
         return new PrismLlmDriver(
-            driverName: $name,
+            driverName: $row->name,
             provider: $provider,
             model: $model,
             providerConfig: $providerConfig,
         );
     }
 
-    private function makeCli(string $name, array $entry): CliLlmDriver
+    private function makeCli(AiDriver $row): CliLlmDriver
     {
-        $binary = (string) ($entry['binary'] ?? '');
-
+        $binary = (string) $row->binary;
         if ($binary === '') {
-            throw new RuntimeException("Driver '{$name}' is missing a binary.");
+            throw new RuntimeException("Driver '{$row->name}' is missing a binary.");
         }
 
         return new CliLlmDriver(
-            driverName: $name,
+            driverName: $row->name,
             binary: $binary,
-            args: array_values((array) ($entry['args'] ?? [])),
-            timeout: (int) ($entry['timeout'] ?? 600),
+            args: array_values((array) ($row->args ?? [])),
+            timeout: (int) ($row->timeout ?: 600),
         );
     }
 }

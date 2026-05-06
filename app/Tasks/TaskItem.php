@@ -40,5 +40,6 @@ final class TaskItem
         public readonly string $changeFingerprint,
         public readonly array $comments,
         public readonly string $tracker,
+        public readonly string $assigneeAccountId = '',
     ) {}
 }

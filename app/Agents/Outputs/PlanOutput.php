@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Agents\Outputs;
 
 use App\Agents\PlanItem;
+use App\Agents\Role;
 
 /**
  * PM result. Either a plan (list of typed PlanItems) or a clarification
@@ -19,8 +20,10 @@ final class PlanOutput extends AgentOutput
         bool $needsClarification,
         ?string $question,
         public readonly array $plan,
+        bool $needsDelegation = false,
+        ?Role $delegationTarget = null,
     ) {
-        parent::__construct($needsClarification, $question);
+        parent::__construct($needsClarification, $question, $needsDelegation, $delegationTarget);
     }
 
     public function toText(): string

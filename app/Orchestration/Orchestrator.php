@@ -7,26 +7,23 @@ namespace App\Orchestration;
 use App\Agents\AgentFactory;
 use App\Agents\Role;
 use App\Agents\Roles\ProjectManagerAgent;
+use App\Models\Agent as AgentModel;
 use App\Models\AgentMessage;
+use App\Models\Project;
 use App\Models\Run;
 use App\Models\TaskRun;
 use App\Orchestration\Contracts\TaskOrchestrator;
 use App\Orchestration\Jobs\RunAgentTask;
 use App\Support\AiTeamLog;
 use App\Support\ProjectResolver;
+use App\Support\Settings;
 use App\Tasks\Contracts\TrackerRegistry;
 use App\Tasks\TaskItem;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use RuntimeException;
 use Throwable;
 
-/**
- * Coordinates the full per-issue execution: resolve the working directory,
- * run the PM synchronously to get a plan, persist the plan as TaskRun
- * rows, and dispatch the worker jobs. Each worker self-checks its
- * dependencies via RunAgentTask, so the orchestrator never has to do
- * topological scheduling itself.
- */
 final class Orchestrator implements TaskOrchestrator
 {
     public function __construct(
@@ -37,116 +34,355 @@ final class Orchestrator implements TaskOrchestrator
         private readonly DependencyChecker $deps,
     ) {}
 
-    public function startForTask(TaskItem $task, bool $returned): Run
+    public function startForTask(TaskItem $task, bool $returned, Project $project): Run
     {
-        $workingDir = $this->projects->resolve($task->projectId);
+        $workingDir = $this->projects->resolve($project);
 
-        // If a paused run exists for this issue, the human has now replied
-        // and bumped the task back into our queue — resume that run rather
-        // than re-planning from scratch.
-        if ($returned) {
-            $paused = Run::where('issue_key', $task->id)
-                ->where('status', Run::STATUS_PAUSED)
-                ->orderByDesc('created_at')
-                ->first();
+        $assigneeRole = $this->resolveAssigneeRole($project, $task);
+        $isWorkerAssignee = $assigneeRole !== null
+            && in_array($assigneeRole, Role::plannableRoles(), true);
 
-            if ($paused !== null) {
-                return $this->resumePausedRun($paused, $task, $workingDir);
+        $activeRun = Run::where('issue_key', $task->id)
+            ->where('project_id', $project->id)
+            ->whereIn('status', [Run::STATUS_PAUSED, Run::STATUS_RUNNING])
+            ->orderByDesc('id')
+            ->first();
+
+        AiTeamLog::info('[ai-team] task pickup', [
+            'tracker'         => $task->tracker,
+            'issue_key'       => $task->id,
+            'project'         => $project->name,
+            'assignee_role'   => $assigneeRole?->value,
+            'returned'        => $returned,
+            'active_run_id'   => $activeRun?->id,
+            'active_status'   => $activeRun?->status,
+        ]);
+
+        // Worker assignee — single-role flow (fresh, delegation pickup, or resume).
+        if ($isWorkerAssignee) {
+            if ($activeRun !== null) {
+                return $this->handleWorkerOnActiveRun($activeRun, $assigneeRole, $task, $project, $workingDir);
             }
+            return $this->startSingleRoleRun($task, $project, $assigneeRole, $workingDir);
         }
 
-        // For returned tasks, only feed the PM the comments added since the
-        // previous run started — older comments were already addressed.
+        // PM / service / unknown assignee — keep the legacy PM-plan flow.
+        if ($activeRun !== null && $activeRun->status === Run::STATUS_PAUSED) {
+            return $this->resumePmPausedRun($activeRun, $task, $project, $workingDir);
+        }
+
         $sinceComments = $returned
             ? Run::where('issue_key', $task->id)
+                ->where('project_id', $project->id)
                 ->orderByDesc('created_at')
                 ->first()?->created_at
             : null;
 
-        AiTeamLog::info('[ai-team] run starting', [
-            'tracker'        => $task->tracker,
-            'issue_key'      => $task->id,
-            'project_id'     => $task->projectId,
-            'title'          => $task->title,
-            'returned'       => $returned,
-            'working_dir'    => $workingDir,
-            'since_comments' => $sinceComments?->toIso8601String(),
+        return $this->startPmRun($task, $returned, $project, $workingDir, $sinceComments);
+    }
+
+    /**
+     * Look up which agent the Jira ticket is assigned to. Returns the
+     * Role of the matched agent, or null when the assignee maps to no
+     * agent on this project (service account, human, deleted user, …).
+     */
+    private function resolveAssigneeRole(Project $project, TaskItem $task): ?Role
+    {
+        $aid = trim($task->assigneeAccountId);
+        if ($aid === '') return null;
+
+        $config = $project->trackerConfig;
+        if ($config === null) return null;
+
+        $match = $project->agents()
+            ->whereHas('identities', function ($q) use ($config, $aid): void {
+                $q->where('tracker_config_id', $config->id)
+                    ->where('account_id', $aid);
+            })
+            ->where('agents.enabled', true)
+            ->first();
+
+        if (! $match instanceof AgentModel) return null;
+
+        return Role::tryFrom($match->role);
+    }
+
+    // ---- Single-role (worker-assigned) flow ------------------------------
+
+    private function startSingleRoleRun(TaskItem $task, Project $project, Role $role, string $workingDir): Run
+    {
+        $tracker = $this->trackers->for($project);
+        $inProgress = Settings::string('status_in_progress', 'In Progress');
+
+        $this->safeTransition($task->id, $tracker, $inProgress);
+        $this->safeComment($task->id, $tracker,
+            "ai-team picked up this task as {$role->value} and moved it to {$inProgress}.",
+            $role,
+        );
+
+        $run = Run::create([
+            'issue_key'     => $task->id,
+            'project_id'    => $project->id,
+            'working_dir'   => $workingDir,
+            'issue_payload' => $this->payloadFor($task),
+            'status'        => Run::STATUS_RUNNING,
         ]);
 
-        $tracker = $this->trackers->get($task->tracker);
-        $inProgress = (string) config('trackers.statuses.in_progress', 'In Progress');
+        $taskRun = TaskRun::create([
+            'run_id'      => $run->id,
+            'task_id'     => $role->value . '-1',
+            'role'        => $role->value,
+            'title'       => $task->title,
+            'description' => $task->description,
+            'depends_on'  => [],
+        ]);
 
+        AgentMessage::create([
+            'run_id' => $run->id,
+            'author' => 'system',
+            'body'   => "Run started in single-role mode (assignee = {$role->value}).",
+        ]);
+
+        AiTeamLog::info('[ai-team] single-role run started', [
+            'run_id'      => $run->id,
+            'issue_key'   => $task->id,
+            'role'        => $role->value,
+            'task_run_id' => $taskRun->id,
+        ]);
+
+        RunAgentTask::dispatch($taskRun->id);
+        return $run->refresh();
+    }
+
+    private function handleWorkerOnActiveRun(Run $run, Role $assignee, TaskItem $task, Project $project, string $workingDir): Run
+    {
+        $this->refreshRunPayload($run, $task, $project, $workingDir);
+
+        // Case 1: incoming worker matches a delegation target on a paused TaskRun.
+        $awaitingDelegate = $run->tasks()
+            ->where('status', TaskRun::STATUS_AWAITING_DELEGATION)
+            ->where('delegated_to_role', $assignee->value)
+            ->orderByDesc('id')
+            ->first();
+
+        if ($awaitingDelegate !== null) {
+            return $this->spawnDelegateTaskRun($run, $awaitingDelegate, $assignee, $task, $project);
+        }
+
+        // Case 2: incoming worker matches a TaskRun that was awaiting a delegate
+        // who has now finished (delegate completed → reassigned ticket back).
+        $delegatorAwaitingResume = $run->tasks()
+            ->where('status', TaskRun::STATUS_AWAITING_DELEGATION)
+            ->where('role', $assignee->value)
+            ->whereExists(function ($q): void {
+                $q->selectRaw('1')
+                    ->from('task_runs as delegate')
+                    ->whereColumn('delegate.delegated_from_task_run_id', 'task_runs.id')
+                    ->where('delegate.status', TaskRun::STATUS_COMPLETED);
+            })
+            ->orderByDesc('id')
+            ->first();
+
+        if ($delegatorAwaitingResume !== null) {
+            return $this->resumeDelegator($run, $delegatorAwaitingResume, $task, $project);
+        }
+
+        // Case 3: incoming worker doesn't fit either branch on this run —
+        // most likely a stale run from a prior assignment. Spawn a fresh
+        // single-role TaskRun on the same Run (avoids creating ghost runs).
+        AiTeamLog::warning('[ai-team] worker pickup did not match any awaiting state — spawning fresh subtask', [
+            'run_id'   => $run->id,
+            'issue_key'=> $run->issue_key,
+            'role'     => $assignee->value,
+        ]);
+
+        $existing = $run->tasks()->where('role', $assignee->value)
+            ->whereIn('status', [TaskRun::STATUS_PENDING, TaskRun::STATUS_RUNNING, TaskRun::STATUS_AWAITING_DELEGATION])
+            ->first();
+
+        if ($existing !== null) {
+            return $run; // already in flight
+        }
+
+        $tr = TaskRun::create([
+            'run_id'      => $run->id,
+            'task_id'     => $assignee->value . '-' . Str::random(4),
+            'role'        => $assignee->value,
+            'title'       => $task->title,
+            'description' => $task->description,
+            'depends_on'  => [],
+        ]);
+        $run->update(['status' => Run::STATUS_RUNNING]);
+        RunAgentTask::dispatch($tr->id);
+        return $run->refresh();
+    }
+
+    private function spawnDelegateTaskRun(Run $run, TaskRun $delegator, Role $assignee, TaskItem $task, Project $project): Run
+    {
+        $tracker = $this->trackers->for($project);
+        $inProgress = Settings::string('status_in_progress', 'In Progress');
+        $this->safeTransition($task->id, $tracker, $inProgress);
+
+        $delegate = TaskRun::create([
+            'run_id'                     => $run->id,
+            'task_id'                    => $assignee->value . '-d-' . Str::random(4),
+            'role'                       => $assignee->value,
+            'title'                      => 'Delegated from ' . $delegator->role . ': ' . $task->title,
+            'description'                => (string) $delegator->delegation_question,
+            'depends_on'                 => [],
+            'delegated_from_task_run_id' => $delegator->id,
+        ]);
+
+        $run->update(['status' => Run::STATUS_RUNNING]);
+
+        AgentMessage::create([
+            'run_id'      => $run->id,
+            'task_run_id' => $delegate->id,
+            'author'      => 'system',
+            'body'        => "Delegate {$assignee->value} picked up work from {$delegator->role}: " . $delegator->delegation_question,
+        ]);
+
+        AiTeamLog::info('[ai-team] delegate spawned', [
+            'run_id'      => $run->id,
+            'issue_key'   => $run->issue_key,
+            'delegator'   => $delegator->role,
+            'delegate'    => $assignee->value,
+            'task_run_id' => $delegate->id,
+        ]);
+
+        RunAgentTask::dispatch($delegate->id);
+        return $run->refresh();
+    }
+
+    private function resumeDelegator(Run $run, TaskRun $delegator, TaskItem $task, Project $project): Run
+    {
+        $tracker = $this->trackers->for($project);
+        $inProgress = Settings::string('status_in_progress', 'In Progress');
+        $this->safeTransition($task->id, $tracker, $inProgress);
+
+        $delegator->update([
+            'status'              => TaskRun::STATUS_PENDING,
+            'delegated_to_role'   => null,
+            'delegation_question' => null,
+            'started_at'          => null,
+            'finished_at'         => null,
+        ]);
+        $run->update(['status' => Run::STATUS_RUNNING]);
+
+        AgentMessage::create([
+            'run_id'      => $run->id,
+            'task_run_id' => $delegator->id,
+            'author'      => 'system',
+            'body'        => "Resuming {$delegator->role} after delegate response.",
+        ]);
+
+        AiTeamLog::info('[ai-team] delegator resuming after delegate response', [
+            'run_id'      => $run->id,
+            'task_run_id' => $delegator->id,
+            'role'        => $delegator->role,
+        ]);
+
+        RunAgentTask::dispatch($delegator->id);
+        return $run->refresh();
+    }
+
+    // ---- PM-plan flow (legacy, used when assignee is service/PM) ---------
+
+    private function startPmRun(TaskItem $task, bool $returned, Project $project, string $workingDir, $sinceComments): Run
+    {
+        $tracker = $this->trackers->for($project);
+        $inProgress = Settings::string('status_in_progress', 'In Progress');
+
+        $this->safeTransition($task->id, $tracker, $inProgress);
+        $this->safeComment($task->id, $tracker,
+            "ai-team picked up this task and moved it to {$inProgress}.",
+            Role::ProjectManager,
+        );
         try {
-            $tracker->transition($task->id, $inProgress);
-            AiTeamLog::info('[ai-team] task transitioned', [
-                'issue_key' => $task->id,
-                'to_status' => $inProgress,
-            ]);
-
-            try {
-                $tracker->addComment(
-                    $task->id,
-                    "ai-team picked up this task and moved it to {$inProgress}.",
-                    Role::ProjectManager,
-                );
-                AiTeamLog::info('[ai-team] transition comment posted', [
-                    'issue_key' => $task->id,
-                    'to_status' => $inProgress,
-                ]);
-            } catch (Throwable $e) {
-                AiTeamLog::warning(
-                    "[ai-team] failed to post {$inProgress} comment on {$task->id}: {$e->getMessage()}",
-                    ['issue_key' => $task->id, 'exception' => $e::class]
-                );
-            }
-
-            // PM owns intake — assign so the Jira UI reflects who's
-            // currently responsible. Best-effort: ignore failures.
-            try {
-                $tracker->assign($task->id, Role::ProjectManager, Role::ProjectManager);
-                AiTeamLog::info('[ai-team] intake assigned to pm', [
-                    'issue_key' => $task->id,
-                ]);
-            } catch (Throwable $e) {
-                AiTeamLog::warning(
-                    "[ai-team] failed to assign {$task->id} to pm: {$e->getMessage()}",
-                    ['issue_key' => $task->id, 'exception' => $e::class]
-                );
-            }
+            $tracker->assign($task->id, Role::ProjectManager, Role::ProjectManager);
         } catch (Throwable $e) {
-            AiTeamLog::warning("[ai-team] failed to transition {$task->id} to {$inProgress}: {$e->getMessage()}", [
-                'issue_key' => $task->id,
-                'exception' => $e::class,
+            AiTeamLog::warning("[ai-team] failed to assign {$task->id} to pm: {$e->getMessage()}", [
+                'issue_key' => $task->id, 'exception' => $e::class,
             ]);
         }
 
         $run = Run::create([
             'issue_key'     => $task->id,
+            'project_id'    => $project->id,
             'working_dir'   => $workingDir,
-            'issue_payload' => [
-                'id'          => $task->id,
-                'projectId'   => $task->projectId,
-                'title'       => $task->title,
-                'description' => $task->description,
-                'type'        => $task->type,
-                'priority'    => $task->priority,
-                'assignee'    => $task->assignee,
-                'tracker'     => $task->tracker,
-                'comments'    => array_map(
-                    static fn ($c): array => [
-                        'author'    => $c->author,
-                        'createdAt' => $c->createdAt,
-                        'body'      => $c->body,
-                    ],
-                    $task->comments,
-                ),
-            ],
-            'status' => Run::STATUS_RUNNING,
+            'issue_payload' => $this->payloadFor($task),
+            'status'        => Run::STATUS_RUNNING,
         ]);
 
-        $pm = $this->agents->make('pm');
+        return $this->planAndDispatch($run, $task, $project, $workingDir, $returned, $sinceComments);
+    }
+
+    private function resumePmPausedRun(Run $run, TaskItem $task, Project $project, string $workingDir): Run
+    {
+        $this->refreshRunPayload($run, $task, $project, $workingDir);
+
+        $tracker = $this->trackers->for($project);
+        $inProgress = Settings::string('status_in_progress', 'In Progress');
+        $this->safeTransition($task->id, $tracker, $inProgress);
+        $this->safeComment($task->id, $tracker,
+            "ai-team resuming this task after clarification — moved to {$inProgress}.",
+            Role::ProjectManager,
+        );
+
+        if ($run->tasks()->count() === 0) {
+            return $this->planAndDispatch($run, $task, $project, $workingDir, returned: true, sinceComments: null);
+        }
+
+        $awaiting = $run->tasks()
+            ->where('status', TaskRun::STATUS_AWAITING_CLARIFICATION)
+            ->get();
+
+        foreach ($awaiting as $taskRun) {
+            $taskRun->update([
+                'status'      => TaskRun::STATUS_PENDING,
+                'started_at'  => null,
+                'finished_at' => null,
+            ]);
+        }
+        foreach ($awaiting->fresh() as $taskRun) {
+            if (! $this->deps->isReady($taskRun)) continue;
+            RunAgentTask::dispatch($taskRun->id);
+        }
+
+        $run->update(['status' => Run::STATUS_RUNNING]);
+        return $run->refresh();
+    }
+
+    private function pausePmForClarification(Run $run, TaskItem $task, Project $project, string $question): Run
+    {
+        $tracker = $this->trackers->for($project);
+        $body = "[PM] Clarification requested before planning {$task->id}:\n\n{$question}\n\n"
+              . 'Reply on this task and move it back to To Do to resume.';
+
+        try {
+            $tracker->addComment($task->id, $body, Role::ProjectManager);
+        } catch (Throwable $e) {
+            AiTeamLog::warning("[ai-team] failed to post PM clarification on {$task->id}: {$e->getMessage()}", [
+                'run_id' => $run->id, 'exception' => $e::class,
+            ]);
+        }
+
+        $run->update(['status' => Run::STATUS_PAUSED]);
+
+        AgentMessage::create([
+            'run_id' => $run->id,
+            'author' => 'pm',
+            'body'   => "Run paused: PM requested clarification.\n\n{$question}",
+        ]);
+
+        return $run->refresh();
+    }
+
+    private function planAndDispatch(Run $run, TaskItem $task, Project $project, string $workingDir, bool $returned, $sinceComments): Run
+    {
+        $pm = $this->agents->make($project, Role::ProjectManager);
         if (! $pm instanceof ProjectManagerAgent) {
-            throw new RuntimeException('Configured pm role must extend ProjectManagerAgent.');
+            throw new RuntimeException('Configured pm agent must extend ProjectManagerAgent (set class_override on the agent row).');
         }
 
         AiTeamLog::info('[ai-team] PM planning', [
@@ -161,7 +397,7 @@ final class Orchestrator implements TaskOrchestrator
         );
 
         if ($planResult->needsClarification) {
-            return $this->pausePmForClarification($run, $task, $planResult->question ?? '');
+            return $this->pausePmForClarification($run, $task, $project, $planResult->question ?? '');
         }
 
         $items = $planResult->plan;
@@ -170,20 +406,10 @@ final class Orchestrator implements TaskOrchestrator
             'run_id'     => $run->id,
             'issue_key'  => $task->id,
             'task_count' => count($items),
-            'tasks'      => array_map(
-                static fn ($i): array => [
-                    'task_id'    => $i->id,
-                    'role'       => $i->role->value,
-                    'title'      => $i->title,
-                    'depends_on' => $i->dependsOn,
-                ],
-                $items,
-            ),
         ]);
 
         DB::transaction(function () use ($run, $items): void {
             $run->update(['plan' => array_map(static fn ($i) => $i->toArray(), $items)]);
-
             foreach ($items as $item) {
                 TaskRun::create([
                     'run_id'      => $run->id,
@@ -194,7 +420,6 @@ final class Orchestrator implements TaskOrchestrator
                     'depends_on'  => $item->dependsOn,
                 ]);
             }
-
             AgentMessage::create([
                 'run_id' => $run->id,
                 'author' => 'pm',
@@ -203,20 +428,6 @@ final class Orchestrator implements TaskOrchestrator
         });
 
         foreach ($run->tasks()->get() as $taskRun) {
-            AiTeamLog::info('[ai-team] PM delegated subtask', [
-                'run_id'      => $run->id,
-                'issue_key'   => $run->issue_key,
-                'task_run_id' => $taskRun->id,
-                'task_id'     => $taskRun->task_id,
-                'role'        => $taskRun->role,
-                'title'       => $taskRun->title,
-                'depends_on'  => $taskRun->depends_on,
-            ]);
-
-            // Trigger-based dispatch: only kick tasks whose deps are
-            // satisfied right now. Each completing worker will dispatch
-            // its own dependents. This avoids the release-and-retry loop
-            // burning through $tries while upstream agents take minutes.
             if ($this->deps->isReady($taskRun)) {
                 RunAgentTask::dispatch($taskRun->id);
             }
@@ -225,10 +436,10 @@ final class Orchestrator implements TaskOrchestrator
         return $run->refresh();
     }
 
-    private function resumePausedRun(Run $run, TaskItem $task, string $workingDir): Run
+    // ---- Shared helpers --------------------------------------------------
+
+    private function refreshRunPayload(Run $run, TaskItem $task, Project $project, string $workingDir): void
     {
-        // Refresh comments on the run so the resumed worker sees the human
-        // reply when its prompt is re-composed.
         $payload = $run->issue_payload ?? [];
         $payload['comments'] = array_map(
             static fn ($c): array => [
@@ -240,179 +451,57 @@ final class Orchestrator implements TaskOrchestrator
         );
 
         $run->update([
-            'status'        => Run::STATUS_RUNNING,
             'issue_payload' => $payload,
             'working_dir'   => $workingDir,
+            'project_id'    => $project->id,
         ]);
-
-        $tracker = $this->trackers->get($task->tracker);
-        $inProgress = (string) config('trackers.statuses.in_progress', 'In Progress');
-
-        try {
-            $tracker->transition($task->id, $inProgress);
-            $tracker->addComment(
-                $task->id,
-                "ai-team resuming this task after clarification — moved to {$inProgress}.",
-                Role::ProjectManager,
-            );
-            AiTeamLog::info('[ai-team] resume transition + comment posted', [
-                'issue_key' => $task->id,
-                'to_status' => $inProgress,
-            ]);
-        } catch (Throwable $e) {
-            AiTeamLog::warning("[ai-team] failed to transition on resume {$task->id}: {$e->getMessage()}", [
-                'issue_key' => $task->id,
-                'exception' => $e::class,
-            ]);
-        }
-
-        // PM-paused: no task_runs yet → re-run the PM with the new comments.
-        if ($run->tasks()->count() === 0) {
-            AiTeamLog::info('[ai-team] resuming PM after clarification', [
-                'run_id'    => $run->id,
-                'issue_key' => $run->issue_key,
-            ]);
-            return $this->planAndDispatch($run, $task, $workingDir, returned: true);
-        }
-
-        $awaiting = $run->tasks()
-            ->where('status', TaskRun::STATUS_AWAITING_CLARIFICATION)
-            ->get();
-
-        AiTeamLog::info('[ai-team] resuming paused run', [
-            'run_id'         => $run->id,
-            'issue_key'      => $run->issue_key,
-            'awaiting_count' => $awaiting->count(),
-        ]);
-
-        // Two passes so isReady() sees the post-reset state for every task.
-        foreach ($awaiting as $taskRun) {
-            $taskRun->update([
-                'status'      => TaskRun::STATUS_PENDING,
-                'started_at'  => null,
-                'finished_at' => null,
-            ]);
-        }
-
-        foreach ($awaiting->fresh() as $taskRun) {
-            if (! $this->deps->isReady($taskRun)) {
-                AiTeamLog::debug('[ai-team] resume waiting for upstream', [
-                    'run_id'      => $run->id,
-                    'task_run_id' => $taskRun->id,
-                    'task_id'     => $taskRun->task_id,
-                    'depends_on'  => $taskRun->depends_on,
-                ]);
-                continue;
-            }
-
-            AiTeamLog::info('[ai-team] re-dispatching awaiting subtask', [
-                'run_id'      => $run->id,
-                'task_run_id' => $taskRun->id,
-                'task_id'     => $taskRun->task_id,
-                'role'        => $taskRun->role,
-            ]);
-
-            RunAgentTask::dispatch($taskRun->id);
-        }
-
-        return $run->refresh();
     }
 
-    private function pausePmForClarification(Run $run, TaskItem $task, string $question): Run
+    private function safeTransition(string $taskId, $tracker, string $status): void
     {
-        $tracker = $this->trackers->get($task->tracker);
-        $body = "[PM] Clarification requested before planning {$task->id}:\n\n{$question}\n\n"
-              . 'Reply on this task and move it back to To Do to resume.';
-
         try {
-            $tracker->addComment($task->id, $body, Role::ProjectManager);
-            AiTeamLog::info('[ai-team] PM clarification posted', [
-                'run_id'    => $run->id,
-                'issue_key' => $task->id,
+            $tracker->transition($taskId, $status);
+            AiTeamLog::info('[ai-team] task transitioned', [
+                'issue_key' => $taskId,
+                'to_status' => $status,
             ]);
         } catch (Throwable $e) {
-            AiTeamLog::warning("[ai-team] failed to post PM clarification on {$task->id}: {$e->getMessage()}", [
-                'run_id'    => $run->id,
-                'exception' => $e::class,
+            AiTeamLog::warning("[ai-team] failed to transition {$taskId} to {$status}: {$e->getMessage()}", [
+                'issue_key' => $taskId, 'exception' => $e::class,
             ]);
         }
-
-        $run->update(['status' => Run::STATUS_PAUSED]);
-
-        AgentMessage::create([
-            'run_id' => $run->id,
-            'author' => 'pm',
-            'body'   => "Run paused: PM requested clarification.\n\n{$question}",
-        ]);
-
-        AiTeamLog::info('[ai-team] run paused for PM clarification', [
-            'run_id'    => $run->id,
-            'issue_key' => $run->issue_key,
-        ]);
-
-        return $run->refresh();
     }
 
-    /**
-     * Extracted so resumePausedRun can re-enter the planning phase without
-     * duplicating the PM-call → DB-write → dispatch sequence.
-     */
-    private function planAndDispatch(Run $run, TaskItem $task, string $workingDir, bool $returned): Run
+    private function safeComment(string $taskId, $tracker, string $body, Role $author): void
     {
-        $sinceComments = $returned
-            ? Run::where('issue_key', $task->id)
-                ->where('id', '!=', $run->id)
-                ->orderByDesc('created_at')
-                ->first()?->created_at
-            : null;
-
-        $pm = $this->agents->make('pm');
-        if (! $pm instanceof ProjectManagerAgent) {
-            throw new RuntimeException('Configured pm role must extend ProjectManagerAgent.');
-        }
-
-        $planResult = $pm->plan(
-            $this->prompts->forProjectManager($task, $returned, $sinceComments),
-            $workingDir,
-        );
-
-        if ($planResult->needsClarification) {
-            return $this->pausePmForClarification($run, $task, $planResult->question ?? '');
-        }
-
-        $items = $planResult->plan;
-
-        AiTeamLog::info('[ai-team] PM produced plan', [
-            'run_id'     => $run->id,
-            'issue_key'  => $task->id,
-            'task_count' => count($items),
-        ]);
-
-        DB::transaction(function () use ($run, $items): void {
-            $run->update(['plan' => array_map(static fn ($i) => $i->toArray(), $items)]);
-            foreach ($items as $item) {
-                TaskRun::create([
-                    'run_id'      => $run->id,
-                    'task_id'     => $item->id,
-                    'role'        => $item->role,
-                    'title'       => $item->title,
-                    'description' => $item->description,
-                    'depends_on'  => $item->dependsOn,
-                ]);
-            }
-            AgentMessage::create([
-                'run_id' => $run->id,
-                'author' => 'pm',
-                'body'   => 'Plan: ' . json_encode($run->plan, JSON_PRETTY_PRINT),
+        try {
+            $tracker->addComment($taskId, $body, $author);
+        } catch (Throwable $e) {
+            AiTeamLog::warning("[ai-team] failed to post comment on {$taskId}: {$e->getMessage()}", [
+                'issue_key' => $taskId, 'exception' => $e::class,
             ]);
-        });
-
-        foreach ($run->tasks()->get() as $taskRun) {
-            if ($this->deps->isReady($taskRun)) {
-                RunAgentTask::dispatch($taskRun->id);
-            }
         }
+    }
 
-        return $run->refresh();
+    private function payloadFor(TaskItem $task): array
+    {
+        return [
+            'id'          => $task->id,
+            'projectId'   => $task->projectId,
+            'title'       => $task->title,
+            'description' => $task->description,
+            'type'        => $task->type,
+            'priority'    => $task->priority,
+            'assignee'    => $task->assignee,
+            'tracker'     => $task->tracker,
+            'comments'    => array_map(
+                static fn ($c): array => [
+                    'author'    => $c->author,
+                    'createdAt' => $c->createdAt,
+                    'body'      => $c->body,
+                ],
+                $task->comments,
+            ),
+        ];
     }
 }

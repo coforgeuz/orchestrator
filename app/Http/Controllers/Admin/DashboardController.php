@@ -1,0 +1,33 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Http\Controllers\Admin;
+
+use App\Http\Controllers\Controller;
+use App\Models\Agent;
+use App\Models\AiDriver;
+use App\Models\Project;
+use App\Models\Run;
+use App\Models\TrackerConfig;
+use Illuminate\View\View;
+
+final class DashboardController extends Controller
+{
+    public function index(): View
+    {
+        return view('admin.dashboard', [
+            'counts' => [
+                'projects' => Project::count(),
+                'agents'   => Agent::count(),
+                'trackers' => TrackerConfig::count(),
+                'drivers'  => AiDriver::count(),
+            ],
+            'recentRuns' => Run::query()
+                ->latest('id')
+                ->with('project')
+                ->limit(10)
+                ->get(),
+        ]);
+    }
+}

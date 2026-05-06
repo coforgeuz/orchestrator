@@ -56,7 +56,10 @@ final class JiraTracker implements TaskTracker
 
     public function searchOpenTasks(): array
     {
-        $jql = $this->jql->build($this->jqlTemplate, ['project' => $this->projectKey]);
+        $jql = $this->jql->build($this->jqlTemplate, [
+            'project'   => $this->projectKey,
+            'assignees' => $this->renderAssigneeList(),
+        ]);
 
         $response = $this->client()
             ->get($this->baseUrl . '/rest/api/3/search/jql', [
@@ -92,6 +95,30 @@ final class JiraTracker implements TaskTracker
         );
 
         return $items;
+    }
+
+    /**
+     * Comma-separated quoted accountIds for the {assignees} JQL token —
+     * service account first, then every per-agent identity that has an
+     * accountId. Falls back to currentUser() when none are configured so
+     * a half-set-up project still polls something useful.
+     */
+    private function renderAssigneeList(): string
+    {
+        $ids = [];
+        if (trim($this->accountId) !== '') {
+            $ids[] = trim($this->accountId);
+        }
+        foreach ($this->identities as $identity) {
+            $aid = trim((string) ($identity['accountId'] ?? ''));
+            if ($aid !== '' && ! in_array($aid, $ids, true)) {
+                $ids[] = $aid;
+            }
+        }
+        if ($ids === []) {
+            return 'currentUser()';
+        }
+        return implode(', ', array_map(static fn (string $id): string => '"' . $id . '"', $ids));
     }
 
     /**
@@ -270,6 +297,7 @@ final class JiraTracker implements TaskTracker
             changeFingerprint: (string) ($fields['statuscategorychangedate'] ?? ''),
             comments: $comments,
             tracker: 'jira',
+            assigneeAccountId: (string) data_get($fields, 'assignee.accountId', ''),
         );
     }
 

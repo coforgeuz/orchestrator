@@ -4,36 +4,59 @@ declare(strict_types=1);
 
 namespace App\Tasks;
 
+use App\Models\Project;
 use App\Models\SeenTask;
 use App\Orchestration\Contracts\TaskOrchestrator;
 use App\Support\AiTeamLog;
-use App\Tasks\Contracts\TaskTracker;
+use App\Tasks\Contracts\TrackerRegistry;
+use Throwable;
 
 /**
- * One polling pass: fetches the active tracker's open queue, classifies
- * each task as NEW or RETURNED based on the persisted change fingerprint,
- * and hands the dispatch to the orchestrator. Stateless across ticks
- * apart from the seen_tasks table.
- *
- * Tracker-agnostic — every concept lives on TaskItem and the active
- * TaskTracker. Swapping in Trello or ClickUp is a config change, not a
- * code change here.
+ * One polling pass: iterate every enabled Project, ask its tracker for
+ * the open queue, classify each task as NEW or RETURNED based on the
+ * persisted change fingerprint, and hand the dispatch to the orchestrator.
+ * Per-tick state lives only in the seen_tasks table.
  */
 final class TaskPoller
 {
     public function __construct(
-        private readonly TaskTracker $tracker,
+        private readonly TrackerRegistry $trackers,
         private readonly TaskOrchestrator $orchestrator,
     ) {}
 
     public function tick(): int
     {
         $dispatched = 0;
-        $tracker = $this->tracker->name();
 
-        foreach ($this->tracker->searchOpenTasks() as $task) {
+        $projects = Project::query()
+            ->where('enabled', true)
+            ->with('trackerConfig')
+            ->orderBy('id')
+            ->get();
+
+        foreach ($projects as $project) {
+            try {
+                $dispatched += $this->tickProject($project);
+            } catch (Throwable $e) {
+                AiTeamLog::warning("[ai-team] poll error for project {$project->name}: {$e->getMessage()}", [
+                    'project_id' => $project->id,
+                    'exception'  => $e::class,
+                ]);
+            }
+        }
+
+        return $dispatched;
+    }
+
+    private function tickProject(Project $project): int
+    {
+        $tracker = $this->trackers->for($project);
+        $trackerName = $tracker->name();
+        $count = 0;
+
+        foreach ($tracker->searchOpenTasks() as $task) {
             $row = SeenTask::firstOrNew([
-                'tracker' => $tracker,
+                'tracker' => $trackerName . ':' . $project->id,
                 'task_id' => $task->id,
             ]);
 
@@ -44,22 +67,21 @@ final class TaskPoller
             $returned = $row->exists;
 
             AiTeamLog::info('[ai-team] poller picked up task', [
-                'tracker'  => $tracker,
+                'project'  => $project->name,
+                'tracker'  => $trackerName,
                 'task_id'  => $task->id,
                 'title'    => $task->title,
-                'assignee' => $task->assignee,
-                'priority' => $task->priority,
                 'returned' => $returned,
             ]);
 
-            $this->orchestrator->startForTask($task, $returned);
+            $this->orchestrator->startForTask($task, $returned, $project);
 
             $row->change_fingerprint = $task->changeFingerprint;
             $row->save();
 
-            $dispatched++;
+            $count++;
         }
 
-        return $dispatched;
+        return $count;
     }
 }

@@ -33,6 +33,27 @@ final class OutputParser
             return $this->emptyForRole($role, needsClarification: true, question: $question);
         }
 
+        if ($action === 'needs_delegation') {
+            $targetValue = $this->requireString($decoded, 'target_role');
+            $target = Role::tryFrom($targetValue);
+            if ($target === null || ! in_array($target, Role::plannableRoles(), true)) {
+                throw new InvalidArgumentException(
+                    "needs_delegation.target_role must be one of " . implode(', ', Role::plannableValues()) . "; got '{$targetValue}'."
+                );
+            }
+            if ($target === $role) {
+                throw new InvalidArgumentException("Agent cannot delegate to itself ('{$role->value}').");
+            }
+            $question = $this->requireString($decoded, 'question');
+            return $this->emptyForRole(
+                $role,
+                needsClarification: false,
+                question: $question,
+                needsDelegation: true,
+                delegationTarget: $target,
+            );
+        }
+
         return match ($role) {
             Role::ProjectManager  => $this->parsePlan($decoded, $action),
             Role::Backend         => $this->parseEngineer($decoded, $action),
@@ -124,15 +145,30 @@ final class OutputParser
         );
     }
 
-    private function emptyForRole(Role $role, bool $needsClarification, string $question): AgentOutput
-    {
+    private function emptyForRole(
+        Role $role,
+        bool $needsClarification,
+        string $question,
+        bool $needsDelegation = false,
+        ?Role $delegationTarget = null,
+    ): AgentOutput {
         return match ($role) {
-            Role::ProjectManager => new PlanOutput($needsClarification, $question, plan: []),
-            Role::Backend, Role::Frontend => new EngineerOutput(
-                $needsClarification, $question, summary: '', filesChanged: [], notes: []
+            Role::ProjectManager => new PlanOutput(
+                $needsClarification, $question, plan: [],
+                needsDelegation: $needsDelegation, delegationTarget: $delegationTarget,
             ),
-            Role::Qa       => new QaOutput($needsClarification, $question, status: '', checksRun: [], issues: []),
-            Role::Security => new SecurityOutput($needsClarification, $question, status: '', findings: [], notes: []),
+            Role::Backend, Role::Frontend => new EngineerOutput(
+                $needsClarification, $question, summary: '', filesChanged: [], notes: [],
+                needsDelegation: $needsDelegation, delegationTarget: $delegationTarget,
+            ),
+            Role::Qa => new QaOutput(
+                $needsClarification, $question, status: '', checksRun: [], issues: [],
+                needsDelegation: $needsDelegation, delegationTarget: $delegationTarget,
+            ),
+            Role::Security => new SecurityOutput(
+                $needsClarification, $question, status: '', findings: [], notes: [],
+                needsDelegation: $needsDelegation, delegationTarget: $delegationTarget,
+            ),
         };
     }
 

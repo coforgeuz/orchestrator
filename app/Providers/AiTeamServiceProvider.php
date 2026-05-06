@@ -19,12 +19,6 @@ use App\Tasks\TrackerManager;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Support\ServiceProvider;
 
-/**
- * Wires the ai-team bounded context. Keeping bindings here (instead of in
- * AppServiceProvider) means the rest of the app can come and go without
- * dragging this with it — and a future second binding context can sit in
- * its own provider.
- */
 final class AiTeamServiceProvider extends ServiceProvider
 {
     public function register(): void
@@ -33,35 +27,17 @@ final class AiTeamServiceProvider extends ServiceProvider
         $this->app->singleton(JqlBuilder::class);
         $this->app->singleton(CommandRunner::class, ProcessCommandRunner::class);
 
-        $this->app->singleton(AiProviderResolver::class, function (Application $app): AiProviderResolver {
-            return new AiProviderResolver(
-                config: (array) $app['config']->get('ai', []),
-            );
-        });
-
+        $this->app->singleton(AiProviderResolver::class, fn (): AiProviderResolver => new AiProviderResolver());
         $this->app->bind(ProviderRegistry::class, AiProviderResolver::class);
 
         $this->app->singleton(AgentFactory::class, function (Application $app): AgentFactory {
-            return new AgentFactory(
-                providers: $app->make(ProviderRegistry::class),
-                config: (array) $app['config']->get('agents', []),
-            );
+            return new AgentFactory(providers: $app->make(ProviderRegistry::class));
         });
 
-        $this->app->singleton(ProjectResolver::class, function (Application $app): ProjectResolver {
-            $config = $app['config']->get('projects', []);
-
-            return new ProjectResolver(
-                defaultPath: $config['default_path'] ?? null,
-                paths: $config['paths'] ?? [],
-            );
-        });
+        $this->app->singleton(ProjectResolver::class, fn (): ProjectResolver => new ProjectResolver());
 
         $this->app->singleton(TrackerRegistry::class, function (Application $app): TrackerRegistry {
-            return new TrackerManager(
-                container: $app,
-                config: (array) $app['config']->get('trackers', []),
-            );
+            return new TrackerManager(container: $app);
         });
 
         $this->app->bind(TaskOrchestrator::class, Orchestrator::class);

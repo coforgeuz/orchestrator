@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Agents\Outputs;
 
+use App\Agents\Role;
 use InvalidArgumentException;
 
 final class QaOutput extends AgentOutput
@@ -21,17 +22,22 @@ final class QaOutput extends AgentOutput
         public readonly string $status,
         public readonly array $checksRun,
         public readonly array $issues,
+        bool $needsDelegation = false,
+        ?Role $delegationTarget = null,
     ) {
         if (! in_array($status, [self::STATUS_PASS, self::STATUS_FAIL, ''], true)) {
             throw new InvalidArgumentException("QaOutput.status must be pass|fail, got '{$status}'.");
         }
-        parent::__construct($needsClarification, $question);
+        parent::__construct($needsClarification, $question, $needsDelegation, $delegationTarget);
     }
 
     public function toText(): string
     {
         if ($this->needsClarification) {
             return 'Needs clarification: ' . ($this->question ?? '');
+        }
+        if ($this->needsDelegation) {
+            return 'Delegating to ' . ($this->delegationTarget?->value ?? '?') . ': ' . ($this->question ?? '');
         }
 
         $checks = $this->checksRun === []

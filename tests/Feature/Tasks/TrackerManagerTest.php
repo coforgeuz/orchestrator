@@ -2,74 +2,42 @@
 
 declare(strict_types=1);
 
+use App\Models\Project;
+use App\Models\TrackerConfig;
 use App\Tasks\TrackerManager;
-use App\Tasks\Trackers\ClickUp\ClickUpTracker;
 use App\Tasks\Trackers\Jira\JiraTracker;
-use App\Tasks\Trackers\Trello\TrelloTracker;
 
-function makeManager(array $config = []): TrackerManager
-{
-    return new TrackerManager(container: app(), config: $config);
-}
-
-$jiraOptions = [
-    'baseUrl' => 'https://x.atlassian.net',
-    'email' => 'a@b.c',
-    'token' => 't',
-    'projectKey' => 'X',
-    'jqlTemplate' => 'project = {project}',
-    'fields' => ['summary'],
-    'maxResults' => 10,
-    'timeout' => 5,
-];
-
-it('returns the configured default when no name is given', function () use ($jiraOptions): void {
-    $manager = makeManager([
-        'default' => 'jira',
-        'trackers' => ['jira' => ['driver' => JiraTracker::class, 'options' => $jiraOptions]],
+it('builds a JiraTracker for a project bound to a jira tracker config', function (): void {
+    $tracker = TrackerConfig::create([
+        'name' => 'jira-main',
+        'type' => 'jira',
+        'base_url' => 'https://x.atlassian.net',
+        'email' => 'a@b.c',
+        'api_token' => 't',
+        'account_id' => 'acc',
+        'enabled' => true,
+    ]);
+    $project = Project::create([
+        'name' => 'p',
+        'tracker_config_id' => $tracker->id,
+        'tracker_project_key' => 'X',
+        'enabled' => true,
     ]);
 
-    expect($manager->get())->toBeInstanceOf(JiraTracker::class);
+    expect((new TrackerManager(app()))->for($project))->toBeInstanceOf(JiraTracker::class);
 });
 
-it('returns a named tracker', function () use ($jiraOptions): void {
-    $manager = makeManager([
-        'default' => 'jira',
-        'trackers' => [
-            'jira'    => ['driver' => JiraTracker::class, 'options' => $jiraOptions],
-            'trello'  => ['driver' => TrelloTracker::class],
-            'clickup' => ['driver' => ClickUpTracker::class],
-        ],
+it('throws when the project has no tracker config', function (): void {
+    $project = new Project(['name' => 'p', 'tracker_project_key' => 'X']);
+    (new TrackerManager(app()))->for($project);
+})->throws(RuntimeException::class, 'no tracker config');
+
+it('throws when the tracker is disabled', function (): void {
+    $tracker = TrackerConfig::create(['name' => 'jira-main', 'type' => 'jira', 'enabled' => false]);
+    $project = Project::create([
+        'name' => 'p',
+        'tracker_config_id' => $tracker->id,
+        'tracker_project_key' => 'X',
     ]);
-
-    expect($manager->get('trello'))->toBeInstanceOf(TrelloTracker::class);
-    expect($manager->get('clickup'))->toBeInstanceOf(ClickUpTracker::class);
-});
-
-it('lists all available tracker names', function () use ($jiraOptions): void {
-    $manager = makeManager([
-        'default' => 'jira',
-        'trackers' => [
-            'jira'    => ['driver' => JiraTracker::class, 'options' => $jiraOptions],
-            'trello'  => ['driver' => TrelloTracker::class],
-            'clickup' => ['driver' => ClickUpTracker::class],
-        ],
-    ]);
-
-    expect($manager->available())->toBe(['jira', 'trello', 'clickup']);
-});
-
-it('throws when no default tracker is configured', function (): void {
-    makeManager(['trackers' => []])->get();
-})->throws(RuntimeException::class, 'No default tracker');
-
-it('throws on an unknown tracker name', function (): void {
-    makeManager(['default' => 'jira', 'trackers' => []])->get('ghost');
-})->throws(RuntimeException::class, "Unknown tracker 'ghost'");
-
-it('throws when a tracker entry has an invalid driver class', function (): void {
-    makeManager([
-        'default' => 'broken',
-        'trackers' => ['broken' => ['driver' => stdClass::class]],
-    ])->get();
-})->throws(RuntimeException::class, "invalid driver");
+    (new TrackerManager(app()))->for($project);
+})->throws(RuntimeException::class, 'is disabled');

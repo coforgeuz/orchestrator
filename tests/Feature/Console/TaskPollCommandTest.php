@@ -3,25 +3,26 @@
 declare(strict_types=1);
 
 use App\Agents\Role;
+use App\Models\Project;
+use App\Models\Run;
 use App\Models\SeenTask;
+use App\Models\TrackerConfig;
 use App\Orchestration\Contracts\TaskOrchestrator;
 use App\Tasks\Contracts\TaskTracker;
 use App\Tasks\Contracts\TrackerRegistry;
 use App\Tasks\TaskItem;
 
-it('runs a single tick against the active tracker and reports dispatches', function (): void {
+it('runs a single tick and reports dispatches', function (): void {
+    $tracker = TrackerConfig::create(['name' => 't', 'type' => 'jira', 'enabled' => true]);
+    Project::create(['name' => 'p', 'tracker_config_id' => $tracker->id, 'tracker_project_key' => 'TODO', 'enabled' => true]);
+
     $task = new TaskItem(
-        id: 'TODO-9',
-        projectId: 'TODO',
-        title: 'do',
-        description: 'd',
+        id: 'TODO-9', projectId: 'TODO', title: 'do', description: 'd',
         type: '', priority: '', assignee: '', status: '',
-        changeFingerprint: 'fp-9',
-        comments: [],
-        tracker: 'jira',
+        changeFingerprint: 'fp-9', comments: [], tracker: 'jira',
     );
 
-    $tracker = new class([$task]) implements TaskTracker {
+    $fakeTracker = new class([$task]) implements TaskTracker {
         public function __construct(private array $tasks) {}
         public function name(): string { return 'jira'; }
         public function searchOpenTasks(): array { return $this->tasks; }
@@ -32,26 +33,25 @@ it('runs a single tick against the active tracker and reports dispatches', funct
         public function unassign(string $taskId): void {}
     };
 
-    $registry = new class($tracker) implements TrackerRegistry {
+    $registry = new class($fakeTracker) implements TrackerRegistry {
         public function __construct(private TaskTracker $tracker) {}
-        public function get(?string $name = null): TaskTracker { return $this->tracker; }
-        public function available(): array { return [$this->tracker->name()]; }
+        public function for(Project $project): TaskTracker { return $this->tracker; }
+        public function types(): array { return [$this->tracker->name()]; }
     };
 
     $orchestrator = new class implements TaskOrchestrator {
         public array $calls = [];
-        public function startForTask(TaskItem $task, bool $returned): \App\Models\Run
+        public function startForTask(TaskItem $task, bool $returned, Project $project): Run
         {
             $this->calls[] = $task->id;
-            return \App\Models\Run::create(['issue_key' => $task->id, 'working_dir' => '/tmp']);
+            return Run::create(['issue_key' => $task->id, 'project_id' => $project->id, 'working_dir' => '/tmp']);
         }
     };
 
     app()->instance(TrackerRegistry::class, $registry);
     app()->instance(TaskOrchestrator::class, $orchestrator);
 
-    $this->artisan('task:poll', ['--once' => true])
-        ->expectsOutputToContain('Polling tracker [jira]')
+    $this->artisan('task:poll', ['--once' => true, '--interval' => 1])
         ->expectsOutputToContain('dispatched 1 task(s).')
         ->assertExitCode(0);
 

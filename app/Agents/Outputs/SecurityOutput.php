@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Agents\Outputs;
 
+use App\Agents\Role;
 use InvalidArgumentException;
 
 final class SecurityOutput extends AgentOutput
@@ -21,17 +22,22 @@ final class SecurityOutput extends AgentOutput
         public readonly string $status,
         public readonly array $findings,
         public readonly array $notes,
+        bool $needsDelegation = false,
+        ?Role $delegationTarget = null,
     ) {
         if (! in_array($status, [self::STATUS_PASS, self::STATUS_FAIL, ''], true)) {
             throw new InvalidArgumentException("SecurityOutput.status must be pass|fail, got '{$status}'.");
         }
-        parent::__construct($needsClarification, $question);
+        parent::__construct($needsClarification, $question, $needsDelegation, $delegationTarget);
     }
 
     public function toText(): string
     {
         if ($this->needsClarification) {
             return 'Needs clarification: ' . ($this->question ?? '');
+        }
+        if ($this->needsDelegation) {
+            return 'Delegating to ' . ($this->delegationTarget?->value ?? '?') . ': ' . ($this->question ?? '');
         }
 
         $findings = $this->findings === []

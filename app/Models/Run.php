@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Run extends Model
@@ -17,6 +18,7 @@ class Run extends Model
 
     protected $fillable = [
         'issue_key',
+        'project_id',
         'status',
         'working_dir',
         'issue_payload',
@@ -29,6 +31,11 @@ class Run extends Model
         'issue_payload' => 'array',
         'plan'          => 'array',
     ];
+
+    public function project(): BelongsTo
+    {
+        return $this->belongsTo(Project::class);
+    }
 
     public function tasks(): HasMany
     {

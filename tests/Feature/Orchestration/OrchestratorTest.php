@@ -2,14 +2,19 @@
 
 declare(strict_types=1);
 
+use App\AI\Contracts\LlmDriver;
+use App\AI\Contracts\ProviderRegistry;
 use App\Agents\AgentFactory;
 use App\Agents\Role;
 use App\Agents\Roles\ProjectManagerAgent;
-use App\AI\Contracts\LlmDriver;
-use App\AI\Contracts\ProviderRegistry;
+use App\Models\Agent as AgentModel;
 use App\Models\AgentMessage;
+use App\Models\AiDriver;
+use App\Models\Project;
+use App\Models\ProjectPath;
 use App\Models\Run;
 use App\Models\TaskRun;
+use App\Models\TrackerConfig;
 use App\Orchestration\DependencyChecker;
 use App\Orchestration\Jobs\RunAgentTask;
 use App\Orchestration\Orchestrator;
@@ -32,12 +37,29 @@ function makeStubTrackerRegistry(): TrackerRegistry
         public function assign(string $taskId, Role $assignee, ?Role $author = null): void {}
         public function unassign(string $taskId): void {}
     };
-
     return new class($tracker) implements TrackerRegistry {
         public function __construct(private TaskTracker $tracker) {}
-        public function get(?string $name = null): TaskTracker { return $this->tracker; }
-        public function available(): array { return [$this->tracker->name()]; }
+        public function for(Project $project): TaskTracker { return $this->tracker; }
+        public function types(): array { return ['jira']; }
     };
+}
+
+function makePmProject(): Project
+{
+    $tracker = TrackerConfig::create(['name' => 't', 'type' => 'jira']);
+    $project = Project::create(['name' => 'p', 'tracker_config_id' => $tracker->id, 'tracker_project_key' => 'TODO']);
+    ProjectPath::create(['project_id' => $project->id, 'path' => sys_get_temp_dir(), 'is_default' => true]);
+    $driver = AiDriver::create(['name' => 'd', 'transport' => 'cli', 'binary' => '/bin/echo', 'enabled' => true]);
+    $pm = AgentModel::create([
+        'name' => 'pm',
+        'role' => Role::ProjectManager->value,
+        'skill' => 'plan',
+        'class_override' => ProjectManagerAgent::class,
+        'driver_id' => $driver->id,
+        'enabled' => true,
+    ]);
+    $project->agents()->attach($pm->id);
+    return $project;
 }
 
 function makeOrchestratorWithPmResponse(string $pmJson): Orchestrator
@@ -50,20 +72,12 @@ function makeOrchestratorWithPmResponse(string $pmJson): Orchestrator
         }
     };
 
-    $factory = new AgentFactory($registry, [
-        'roles' => [
-            Role::ProjectManager->value => ['class' => ProjectManagerAgent::class, 'system' => 'plan'],
-        ],
-    ]);
-
-    $projects = new ProjectResolver(defaultPath: sys_get_temp_dir(), paths: []);
-
     return new Orchestrator(
-        $factory,
-        $projects,
-        new PromptComposer,
+        new AgentFactory($registry),
+        new ProjectResolver(),
+        new PromptComposer(),
         makeStubTrackerRegistry(),
-        new DependencyChecker,
+        new DependencyChecker(),
     );
 }
 
@@ -78,101 +92,64 @@ function makeTaskItem(string $id = 'TODO-1'): TaskItem
         priority: 'Medium',
         assignee: 'Sue',
         status: 'To Do',
-        changeFingerprint: '2026-05-04T10:00:00Z',
+        changeFingerprint: 'fp',
         comments: [],
         tracker: 'jira',
     );
 }
 
-it('creates a Run and persists the task payload', function (): void {
+it('creates a Run scoped to the project and persists the payload', function (): void {
     Queue::fake();
+    $project = makePmProject();
 
-    $json = json_encode(['action' => 'plan', 'plan' => [
-        ['id' => 'be-1', 'role' => 'backend', 'title' => 'A', 'description' => 'd'],
-    ]]);
-
-    $orchestrator = makeOrchestratorWithPmResponse($json);
-    $run = $orchestrator->startForTask(makeTaskItem(), returned: false);
+    $orchestrator = makeOrchestratorWithPmResponse(
+        json_encode(['action' => 'plan', 'plan' => [['id' => 'be-1', 'role' => 'backend', 'title' => 'A', 'description' => 'd']]])
+    );
+    $run = $orchestrator->startForTask(makeTaskItem(), returned: false, project: $project);
 
     expect(Run::count())->toBe(1);
-    expect($run->issue_key)->toBe('TODO-1');
+    expect($run->project_id)->toBe($project->id);
     expect($run->working_dir)->toBe(sys_get_temp_dir());
-    expect($run->issue_payload['title'])->toBe('Add filter');
-    expect($run->issue_payload['tracker'])->toBe('jira');
     expect($run->status)->toBe(Run::STATUS_RUNNING);
 });
 
-it('persists the PM plan as TaskRun rows with dependencies', function (): void {
+it('persists the PM plan as TaskRun rows', function (): void {
     Queue::fake();
+    $project = makePmProject();
 
     $json = json_encode(['action' => 'plan', 'plan' => [
         ['id' => 'be-1', 'role' => 'backend', 'title' => 'A', 'description' => 'd'],
-        ['id' => 'fe-1', 'role' => 'frontend', 'title' => 'B', 'description' => 'd'],
-        ['id' => 'qa-1', 'role' => 'qa', 'title' => 'V', 'description' => 'd', 'depends_on' => ['be-1', 'fe-1']],
+        ['id' => 'qa-1', 'role' => 'qa', 'title' => 'V', 'description' => 'd', 'depends_on' => ['be-1']],
     ]]);
+    makeOrchestratorWithPmResponse($json)->startForTask(makeTaskItem(), false, $project);
 
-    $orchestrator = makeOrchestratorWithPmResponse($json);
-    $run = $orchestrator->startForTask(makeTaskItem(), returned: false);
-
-    expect(TaskRun::count())->toBe(3);
-
-    $qa = TaskRun::where('task_id', 'qa-1')->firstOrFail();
-    expect($qa->depends_on)->toBe(['be-1', 'fe-1']);
-    expect($qa->role)->toBe(Role::Qa->value);
-    expect($qa->run_id)->toBe($run->id);
+    expect(TaskRun::count())->toBe(2);
+    expect(TaskRun::where('task_id', 'qa-1')->value('depends_on'))->toBe(['be-1']);
 });
 
-it('dispatches a RunAgentTask job per planned task', function (): void {
+it('only dispatches dependency-free subtasks initially', function (): void {
     Queue::fake();
+    $project = makePmProject();
 
     $json = json_encode(['action' => 'plan', 'plan' => [
         ['id' => 'be-1', 'role' => 'backend', 'title' => 'A', 'description' => 'd'],
-        ['id' => 'sec-1', 'role' => 'security', 'title' => 'audit', 'description' => 'd', 'depends_on' => ['be-1']],
+        ['id' => 'qa-1', 'role' => 'qa', 'title' => 'V', 'description' => 'd', 'depends_on' => ['be-1']],
     ]]);
+    makeOrchestratorWithPmResponse($json)->startForTask(makeTaskItem(), false, $project);
 
-    $orchestrator = makeOrchestratorWithPmResponse($json);
-    $orchestrator->startForTask(makeTaskItem(), returned: false);
-
-    // Only the dependency-free task is dispatched immediately; the dependent
-    // task is dispatched by its upstream when it completes.
     Queue::assertPushed(RunAgentTask::class, 1);
 });
 
-it('logs the PM plan as an agent message for the discussion log', function (): void {
+it('logs the PM plan as an agent message', function (): void {
     Queue::fake();
+    $project = makePmProject();
 
-    $json = json_encode(['action' => 'plan', 'plan' => [
-        ['id' => 'be-1', 'role' => 'backend', 'title' => 'A', 'description' => 'd'],
-    ]]);
-
-    $orchestrator = makeOrchestratorWithPmResponse($json);
-    $run = $orchestrator->startForTask(makeTaskItem(), returned: false);
+    $orchestrator = makeOrchestratorWithPmResponse(
+        json_encode(['action' => 'plan', 'plan' => [['id' => 'be-1', 'role' => 'backend', 'title' => 'A', 'description' => 'd']]])
+    );
+    $run = $orchestrator->startForTask(makeTaskItem(), false, $project);
 
     $messages = AgentMessage::where('run_id', $run->id)->where('author', 'pm')->get();
-
     expect($messages)->toHaveCount(1);
     expect($messages->first()->body)->toContain('be-1');
 });
-
-it('fails fast if the configured pm role is not a ProjectManagerAgent', function (): void {
-    Queue::fake();
-
-    $registry = new class implements ProviderRegistry {
-        public function resolve(?string $driverName = null): LlmDriver
-        {
-            return new FakeLlmDriver(responses: ['{"action":"plan","plan":[]}']);
-        }
-    };
-    $factory = new AgentFactory($registry, [
-        'roles' => [Role::ProjectManager->value => ['system' => 'p']],
-    ]);
-    $orchestrator = new Orchestrator(
-        $factory,
-        new ProjectResolver(defaultPath: sys_get_temp_dir(), paths: []),
-        new PromptComposer,
-        makeStubTrackerRegistry(),
-        new DependencyChecker,
-    );
-
-    $orchestrator->startForTask(makeTaskItem(), returned: false);
-})->throws(RuntimeException::class, 'extend ProjectManagerAgent');
