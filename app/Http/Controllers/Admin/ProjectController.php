@@ -4,13 +4,18 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Admin;
 
+use App\Agents\Role;
 use App\Http\Controllers\Controller;
 use App\Models\Agent;
+use App\Models\AgentTrackerIdentity;
+use App\Models\AiDriver;
 use App\Models\Project;
 use App\Models\ProjectPath;
 use App\Models\TrackerConfig;
+use App\Support\DefaultSkills;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 
@@ -23,44 +28,35 @@ final class ProjectController extends Controller
         ]);
     }
 
-    public function create(): View
-    {
-        return view('admin.projects.form', [
-            'project' => new Project(['enabled' => true]),
-            'trackers' => TrackerConfig::orderBy('name')->get(),
-        ]);
-    }
-
     public function store(Request $request): RedirectResponse
     {
         $data = $this->validated($request, null);
         $project = Project::create($data);
-        return redirect()->route('admin.projects.show', $project)->with('status', "Project '{$project->name}' created.");
+        return redirect()->route('admin.projects.edit', $project)
+            ->with('status', "Project '{$project->name}' created — now add working directories and agents.");
     }
 
-    public function show(Project $project): View
+    public function show(Project $project): RedirectResponse
     {
-        $project->load(['trackerConfig', 'paths', 'agents.driver']);
-        return view('admin.projects.show', [
-            'project' => $project,
-            'availableAgents' => Agent::orderBy('role')->orderBy('name')->get()
-                ->reject(fn (Agent $a) => $project->agents->contains('id', $a->id)),
-        ]);
+        // The project form is the single management surface — redirect to it.
+        return redirect()->route('admin.projects.edit', $project);
     }
 
     public function edit(Project $project): View
     {
-        return view('admin.projects.form', [
-            'project' => $project,
-            'trackers' => TrackerConfig::orderBy('name')->get(),
-        ]);
+        return view('admin.projects.form', $this->formContext($project));
+    }
+
+    public function create(): View
+    {
+        return view('admin.projects.form', $this->formContext(new Project(['enabled' => true])));
     }
 
     public function update(Request $request, Project $project): RedirectResponse
     {
         $data = $this->validated($request, $project->id);
         $project->update($data);
-        return redirect()->route('admin.projects.show', $project)->with('status', 'Project updated.');
+        return redirect()->route('admin.projects.edit', $project)->with('status', 'Project updated.');
     }
 
     public function destroy(Project $project): RedirectResponse
@@ -92,6 +88,31 @@ final class ProjectController extends Controller
         return back()->with('status', 'Path added.');
     }
 
+    public function updatePath(Request $request, Project $project, ProjectPath $path): RedirectResponse
+    {
+        abort_unless($path->project_id === $project->id, 404);
+
+        $data = $request->validate([
+            'path'       => ['required', 'string'],
+            'label'      => ['nullable', 'string', 'max:255'],
+            'is_default' => ['nullable', 'boolean'],
+        ]);
+
+        $makeDefault = (bool) ($data['is_default'] ?? false);
+
+        if ($makeDefault) {
+            $project->paths()->where('id', '!=', $path->id)->update(['is_default' => false]);
+        }
+
+        $path->update([
+            'path'       => $data['path'],
+            'label'      => $data['label'] ?? null,
+            'is_default' => $makeDefault,
+        ]);
+
+        return back()->with('status', 'Path updated.');
+    }
+
     public function removePath(Project $project, ProjectPath $path): RedirectResponse
     {
         abort_unless($path->project_id === $project->id, 404);
@@ -99,21 +120,217 @@ final class ProjectController extends Controller
         return back()->with('status', 'Path removed.');
     }
 
+    // ---- Agent management (project-scoped, path-level) -----------------
+
     public function attachAgent(Request $request, Project $project): RedirectResponse
     {
         $data = $request->validate([
-            'agent_ids'   => ['required', 'array', 'min:1'],
-            'agent_ids.*' => ['integer', 'exists:agents,id'],
+            'agent_id'          => ['required', 'integer', 'exists:agents,id'],
+            'project_path_ids'  => ['required', 'array', 'min:1'],
+            'project_path_ids.*' => ['integer', 'exists:project_paths,id'],
         ]);
-        $project->agents()->syncWithoutDetaching($data['agent_ids']);
-        $count = count($data['agent_ids']);
-        return back()->with('status', $count === 1 ? 'Agent attached.' : "{$count} agents attached.");
+
+        $this->ensurePathsBelongToProject($project, $data['project_path_ids']);
+        $this->syncAgentPaths($project, (int) $data['agent_id'], $data['project_path_ids']);
+
+        return back()->with('status', 'Agent attached.');
     }
 
     public function detachAgent(Project $project, Agent $agent): RedirectResponse
     {
-        $project->agents()->detach($agent->id);
+        DB::table('agent_project_path')
+            ->where('agent_id', $agent->id)
+            ->where('project_id', $project->id)
+            ->delete();
+
         return back()->with('status', 'Agent detached.');
+    }
+
+    public function storeAgent(Request $request, Project $project): RedirectResponse
+    {
+        $data = $this->validatedAgent($request, null);
+        $pathIds = $data['project_path_ids'];
+        unset($data['project_path_ids']);
+
+        $this->ensurePathsBelongToProject($project, $pathIds);
+
+        $agent = Agent::create($data);
+        $this->syncAgentPaths($project, $agent->id, $pathIds);
+
+        return redirect()->route('admin.projects.edit', $project)
+            ->with('status', "Agent '{$agent->name}' created.");
+    }
+
+    public function updateAgent(Request $request, Project $project, Agent $agent): RedirectResponse
+    {
+        $data = $this->validatedAgent($request, $agent->id);
+        $pathIds = $data['project_path_ids'];
+        unset($data['project_path_ids']);
+
+        $this->ensurePathsBelongToProject($project, $pathIds);
+
+        $agent->update($data);
+        $this->syncAgentPaths($project, $agent->id, $pathIds);
+
+        return redirect()->route('admin.projects.edit', $project)
+            ->with('status', "Agent '{$agent->name}' updated.");
+    }
+
+    public function destroyAgent(Project $project, Agent $agent): RedirectResponse
+    {
+        $name = $agent->name;
+        $agent->delete();
+        return redirect()->route('admin.projects.edit', $project)
+            ->with('status', "Agent '{$name}' deleted.");
+    }
+
+    public function seedDefaultAgents(Project $project): RedirectResponse
+    {
+        $pathIds = $project->paths()->pluck('id')->all();
+        if (empty($pathIds)) {
+            return back()->with('error', 'Add at least one working directory before seeding default agents.');
+        }
+
+        $defaultDriver = AiDriver::where('is_default', true)->where('enabled', true)->first()
+            ?? AiDriver::where('enabled', true)->orderBy('id')->first();
+
+        $created = 0;
+        $attached = 0;
+
+        foreach (DefaultSkills::all() as $roleValue => $skill) {
+            $name = "default-{$roleValue}";
+            $agent = Agent::where('name', $name)->first();
+            if ($agent === null) {
+                $role = Role::from($roleValue);
+                $agent = Agent::create([
+                    'name'           => $name,
+                    'role'           => $role->value,
+                    'skill'          => $skill,
+                    'class_override' => null,
+                    'driver_id'      => $defaultDriver?->id,
+                    'enabled'        => true,
+                ]);
+                $created++;
+            }
+
+            $this->syncAgentPaths($project, $agent->id, $pathIds, replaceExisting: false);
+            $attached++;
+        }
+
+        $msg = "Seeded {$attached} default agent(s) on this project";
+        if ($created > 0) $msg .= " (created {$created} new)";
+        $msg .= '.';
+
+        return back()->with('status', $msg);
+    }
+
+    // ---- Agent identity management (nested under project agents) -------
+
+    public function storeAgentIdentity(Request $request, Project $project, Agent $agent): RedirectResponse
+    {
+        $this->ensureAgentInProject($project, $agent);
+
+        $data = $request->validate([
+            'tracker_config_id' => ['required', 'integer', 'exists:tracker_configs,id'],
+            'email'             => ['nullable', 'string', 'max:255'],
+            'api_token'         => ['nullable', 'string'],
+            'account_id'        => ['nullable', 'string', 'max:255'],
+        ]);
+
+        AgentTrackerIdentity::updateOrCreate(
+            ['agent_id' => $agent->id, 'tracker_config_id' => $data['tracker_config_id']],
+            [
+                'email'      => $data['email'] ?? null,
+                'api_token'  => $data['api_token'] ?? null,
+                'account_id' => $data['account_id'] ?? null,
+            ],
+        );
+
+        return back()->with('status', 'Identity saved.');
+    }
+
+    public function updateAgentIdentity(Request $request, Project $project, Agent $agent, AgentTrackerIdentity $identity): RedirectResponse
+    {
+        $this->ensureAgentInProject($project, $agent);
+        abort_unless($identity->agent_id === $agent->id, 404);
+
+        $data = $request->validate([
+            'email'      => ['nullable', 'string', 'max:255'],
+            'api_token'  => ['nullable', 'string'],
+            'account_id' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        // Empty token means "keep existing" — drop it so we don't overwrite.
+        if (empty($data['api_token'])) {
+            unset($data['api_token']);
+        }
+
+        $identity->update($data);
+        return back()->with('status', 'Identity updated.');
+    }
+
+    public function destroyAgentIdentity(Project $project, Agent $agent, AgentTrackerIdentity $identity): RedirectResponse
+    {
+        $this->ensureAgentInProject($project, $agent);
+        abort_unless($identity->agent_id === $agent->id, 404);
+        $identity->delete();
+        return back()->with('status', 'Identity removed.');
+    }
+
+    // ---- Helpers --------------------------------------------------------
+
+    /**
+     * Build the variables the form view needs. For a fresh (unsaved)
+     * project, the agent/path collections are empty — the form hides
+     * those sections until the project is saved.
+     */
+    private function formContext(Project $project): array
+    {
+        $context = [
+            'project'           => $project,
+            'trackers'          => TrackerConfig::orderBy('name')->get(),
+            'agents'            => collect(),
+            'agentPathMap'      => [],
+            'availableAgents'   => collect(),
+            'drivers'           => AiDriver::orderBy('name')->get(),
+            'roles'             => Role::cases(),
+            'defaultSkillMap'   => DefaultSkills::all(),
+            'availableTrackers' => TrackerConfig::orderBy('name')->get(),
+        ];
+
+        if (! $project->exists) {
+            return $context;
+        }
+
+        $project->load(['trackerConfig', 'paths']);
+
+        $attachedAgentIds = DB::table('agent_project_path')
+            ->where('project_id', $project->id)
+            ->pluck('agent_id')
+            ->unique()
+            ->all();
+
+        $agents = Agent::with(['driver', 'identities.trackerConfig', 'projectPaths'])
+            ->whereIn('id', $attachedAgentIds)
+            ->orderBy('role')
+            ->orderBy('name')
+            ->get();
+
+        $agentPathMap = [];
+        foreach ($agents as $agent) {
+            $agentPathMap[$agent->id] = $agent->projectPaths
+                ->where('project_id', $project->id)
+                ->pluck('id')
+                ->all();
+        }
+
+        $context['agents'] = $agents;
+        $context['agentPathMap'] = $agentPathMap;
+        $context['availableAgents'] = Agent::orderBy('role')->orderBy('name')
+            ->whereNotIn('id', $attachedAgentIds)
+            ->get();
+
+        return $context;
     }
 
     private function validated(Request $request, ?int $id): array
@@ -140,5 +357,65 @@ final class ProjectController extends Controller
         }
 
         return $data;
+    }
+
+    private function validatedAgent(Request $request, ?int $id): array
+    {
+        $data = $request->validate([
+            'name'              => ['required', 'string', 'max:255', Rule::unique('agents', 'name')->ignore($id)],
+            'role'              => ['required', Rule::in(array_map(fn (Role $r) => $r->value, Role::cases()))],
+            'skill'             => ['required', 'string'],
+            'class_override'    => ['nullable', 'string', 'max:255'],
+            'driver_id'         => ['nullable', 'integer', 'exists:ai_drivers,id'],
+            'enabled'           => ['nullable', 'boolean'],
+            'project_path_ids'  => ['required', 'array', 'min:1'],
+            'project_path_ids.*' => ['integer', 'exists:project_paths,id'],
+        ]);
+        $data['enabled'] = (bool) ($data['enabled'] ?? false);
+        $data['driver_id'] = $data['driver_id'] ?: null;
+        $data['class_override'] = $data['class_override'] ?: null;
+        return $data;
+    }
+
+    private function ensurePathsBelongToProject(Project $project, array $pathIds): void
+    {
+        $valid = $project->paths()->whereIn('id', $pathIds)->pluck('id')->all();
+        abort_unless(count($valid) === count($pathIds), 422, 'One or more paths do not belong to this project.');
+    }
+
+    private function ensureAgentInProject(Project $project, Agent $agent): void
+    {
+        $exists = DB::table('agent_project_path')
+            ->where('agent_id', $agent->id)
+            ->where('project_id', $project->id)
+            ->exists();
+        abort_unless($exists, 404);
+    }
+
+    private function syncAgentPaths(Project $project, int $agentId, array $pathIds, bool $replaceExisting = true): void
+    {
+        DB::transaction(function () use ($project, $agentId, $pathIds, $replaceExisting): void {
+            if ($replaceExisting) {
+                DB::table('agent_project_path')
+                    ->where('agent_id', $agentId)
+                    ->where('project_id', $project->id)
+                    ->delete();
+            }
+
+            $now = now();
+            foreach ($pathIds as $pathId) {
+                DB::table('agent_project_path')->updateOrInsert(
+                    [
+                        'agent_id'        => $agentId,
+                        'project_path_id' => (int) $pathId,
+                    ],
+                    [
+                        'project_id' => $project->id,
+                        'updated_at' => $now,
+                        'created_at' => $now,
+                    ],
+                );
+            }
+        });
     }
 }

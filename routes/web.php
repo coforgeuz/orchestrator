@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use App\Http\Controllers\Admin\AgentController;
 use App\Http\Controllers\Admin\AiDriverController;
 use App\Http\Controllers\Admin\DashboardController;
 use App\Http\Controllers\Admin\LogController;
@@ -44,13 +43,19 @@ Route::middleware('auth')->prefix('admin')->name('admin.')->group(function (): v
 
     Route::resource('projects', ProjectController::class);
     Route::post('projects/{project}/paths', [ProjectController::class, 'addPath'])->name('projects.paths.store');
+    Route::put('projects/{project}/paths/{path}', [ProjectController::class, 'updatePath'])->name('projects.paths.update');
     Route::delete('projects/{project}/paths/{path}', [ProjectController::class, 'removePath'])->name('projects.paths.destroy');
-    Route::post('projects/{project}/agents', [ProjectController::class, 'attachAgent'])->name('projects.agents.store');
-    Route::delete('projects/{project}/agents/{agent}', [ProjectController::class, 'detachAgent'])->name('projects.agents.destroy');
 
-    Route::post('agents/seed-defaults', [AgentController::class, 'seedDefaults'])->name('agents.seed-defaults');
-    Route::resource('agents', AgentController::class);
-    Route::post('agents/{agent}/identities', [AgentController::class, 'storeIdentity'])->name('agents.identities.store');
-    Route::put('agents/{agent}/identities/{identity}', [AgentController::class, 'updateIdentity'])->name('agents.identities.update');
-    Route::delete('agents/{agent}/identities/{identity}', [AgentController::class, 'destroyIdentity'])->name('agents.identities.destroy');
+    // Project-scoped agent management (path-level attachment).
+    Route::post('projects/{project}/agents/attach', [ProjectController::class, 'attachAgent'])->name('projects.agents.attach');
+    Route::delete('projects/{project}/agents/{agent}', [ProjectController::class, 'detachAgent'])->name('projects.agents.detach');
+    Route::post('projects/{project}/agents', [ProjectController::class, 'storeAgent'])->name('projects.agents.store');
+    Route::put('projects/{project}/agents/{agent}', [ProjectController::class, 'updateAgent'])->name('projects.agents.update');
+    Route::delete('projects/{project}/agents/{agent}/delete', [ProjectController::class, 'destroyAgent'])->name('projects.agents.destroy');
+    Route::post('projects/{project}/agents/seed-defaults', [ProjectController::class, 'seedDefaultAgents'])->name('projects.agents.seed-defaults');
+
+    // Identities, nested under project agents.
+    Route::post('projects/{project}/agents/{agent}/identities', [ProjectController::class, 'storeAgentIdentity'])->name('projects.agents.identities.store');
+    Route::put('projects/{project}/agents/{agent}/identities/{identity}', [ProjectController::class, 'updateAgentIdentity'])->name('projects.agents.identities.update');
+    Route::delete('projects/{project}/agents/{agent}/identities/{identity}', [ProjectController::class, 'destroyAgentIdentity'])->name('projects.agents.identities.destroy');
 });

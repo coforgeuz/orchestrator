@@ -13,6 +13,7 @@ use App\Models\TaskRun;
 use App\Orchestration\DependencyChecker;
 use App\Orchestration\PromptComposer;
 use App\Support\AiTeamLog;
+use App\Support\ProjectResolver;
 use App\Support\Settings;
 use App\Tasks\Contracts\TrackerRegistry;
 use App\Tasks\TaskComment;
@@ -45,6 +46,7 @@ final class RunAgentTask implements ShouldQueue
         DependencyChecker $deps,
         TrackerRegistry $trackers,
         OutputParser $parser,
+        ProjectResolver $projects,
     ): void {
         /** @var TaskRun|null $task */
         $task = TaskRun::find($this->taskRunId);
@@ -87,7 +89,12 @@ final class RunAgentTask implements ShouldQueue
 
         try {
             $item = $this->reconstructTaskItem($run);
-            $agent = $agents->make($project, $task->role);
+            $agentModel = $agents->resolveModel($project, $task->role);
+            $agent = $agents->build($project, $agentModel);
+
+            // Resolve the working dir from the worker's own attached path
+            // (each worker may operate on a different path within the project).
+            $workingDir = $projects->resolveForAgent($project, $agentModel);
 
             AiTeamLog::info('[ai-team] worker executing agent', [
                 'action'      => 'agent.executing',
@@ -97,12 +104,12 @@ final class RunAgentTask implements ShouldQueue
                 'task_id'     => $task->task_id,
                 'role'        => $task->role,
                 'driver'      => $agent->driverName(),
-                'working_dir' => $run->working_dir,
+                'working_dir' => $workingDir,
             ]);
 
             $rawOutput = $agent->execute(
                 userPrompt: $composer->forWorker($item, $run, $task),
-                workingDirectory: $run->working_dir,
+                workingDirectory: $workingDir,
             );
 
             AgentMessage::create([

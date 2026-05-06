@@ -33,9 +33,6 @@
             <a href="{{ route('admin.projects.index') }}" class="{{ str_starts_with($r, 'admin.projects') ? 'active' : '' }}">
                 <i class="nav-icon fa-solid fa-folder-tree"></i> Projects
             </a>
-            <a href="{{ route('admin.agents.index') }}" class="{{ str_starts_with($r, 'admin.agents') ? 'active' : '' }}">
-                <i class="nav-icon fa-solid fa-robot"></i> Agents
-            </a>
             <a href="{{ route('admin.trackers.index') }}" class="{{ str_starts_with($r, 'admin.trackers') ? 'active' : '' }}">
                 <i class="nav-icon fa-solid fa-bug"></i> Trackers
             </a>

@@ -29,9 +29,22 @@ class Agent extends Model
         return $this->belongsTo(AiDriver::class, 'driver_id');
     }
 
+    /**
+     * Projects this agent is attached to (via any path). May yield
+     * duplicates when an agent is attached to multiple paths in the
+     * same project; call sites should `->unique('id')` if needed.
+     */
     public function projects(): BelongsToMany
     {
-        return $this->belongsToMany(Project::class, 'agent_project')->withTimestamps();
+        return $this->belongsToMany(Project::class, 'agent_project_path')
+            ->withTimestamps();
+    }
+
+    public function projectPaths(): BelongsToMany
+    {
+        return $this->belongsToMany(ProjectPath::class, 'agent_project_path')
+            ->withPivot('project_id')
+            ->withTimestamps();
     }
 
     public function identities(): HasMany

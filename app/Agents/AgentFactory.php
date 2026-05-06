@@ -23,6 +23,11 @@ final class AgentFactory
 
     public function make(Project $project, Role|string $role): Agent
     {
+        return $this->build($project, $this->resolveModel($project, $role));
+    }
+
+    public function resolveModel(Project $project, Role|string $role): AgentModel
+    {
         $resolved = $role instanceof Role ? $role : (Role::tryFrom($role) ?? throw new RuntimeException(
             "Unknown agent role '{$role}'. Allowed: " . implode(', ', array_map(static fn (Role $r) => $r->value, Role::cases()))
         ));
@@ -35,10 +40,18 @@ final class AgentFactory
 
         if (! $model instanceof AgentModel) {
             throw new RuntimeException(
-                "Project '{$project->name}' has no enabled agent for role '{$resolved->value}'. "
-                . "Assign one with `php artisan ai:agent:assign`."
+                "Project '{$project->name}' has no enabled agent for role '{$resolved->value}' attached to any path."
             );
         }
+
+        return $model;
+    }
+
+    public function build(Project $project, AgentModel $model): Agent
+    {
+        $resolved = Role::tryFrom($model->role) ?? throw new RuntimeException(
+            "Agent '{$model->name}' has unknown role '{$model->role}'."
+        );
 
         $skill = (string) $model->skill;
         if ($skill === '') {

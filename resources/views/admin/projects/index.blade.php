@@ -11,11 +11,11 @@
         <tbody>
         @forelse ($projects as $p)
             <tr>
-                <td><a href="{{ route('admin.projects.show', $p) }}">{{ $p->name }}</a></td>
+                <td><a href="{{ route('admin.projects.edit', $p) }}">{{ $p->name }}</a></td>
                 <td>{{ $p->trackerConfig?->name }}</td>
                 <td>{{ $p->tracker_project_key }}</td>
                 <td>{{ $p->paths->count() }}</td>
-                <td>{{ $p->agents->count() }}</td>
+                <td>{{ $p->agents->unique('id')->count() }}</td>
                 <td>@if ($p->enabled)<span class="tag green">yes</span>@else<span class="tag gray">no</span>@endif</td>
                 <td class="actions">
                     <a class="btn sm" href="{{ route('admin.projects.edit', $p) }}">Edit</a>

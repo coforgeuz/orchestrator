@@ -35,9 +35,15 @@ class Project extends Model
         return $this->hasMany(ProjectPath::class);
     }
 
+    /**
+     * Agents attached to any path on this project. May yield the same
+     * agent multiple times when eager-loaded (one row per path); call
+     * sites should `->unique('id')` if dedupe matters.
+     */
     public function agents(): BelongsToMany
     {
-        return $this->belongsToMany(Agent::class, 'agent_project')->withTimestamps();
+        return $this->belongsToMany(Agent::class, 'agent_project_path')
+            ->withTimestamps();
     }
 
     public function defaultPath(): ?ProjectPath

@@ -66,7 +66,7 @@ final class TrackerManager implements TrackerRegistry
         $minPriorities = $project->min_priorities ?? (array) ($opts['min_priorities'] ?? []);
 
         $identities = [];
-        foreach ($project->agents()->with('identities')->get() as $agent) {
+        foreach ($project->agents()->with('identities')->get()->unique('id') as $agent) {
             $identity = $agent->identities->firstWhere('tracker_config_id', $config->id);
             if ($identity === null) {
                 continue;

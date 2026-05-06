@@ -202,7 +202,14 @@ final class AiBootstrapCommand extends Command
                 'enabled' => true,
             ]);
 
-            $project->agents()->syncWithoutDetaching([$agent->id]);
+            // Attach the agent to every existing path on this project.
+            $now = now();
+            foreach ($project->paths as $path) {
+                \Illuminate\Support\Facades\DB::table('agent_project_path')->updateOrInsert(
+                    ['agent_id' => $agent->id, 'project_path_id' => $path->id],
+                    ['project_id' => $project->id, 'updated_at' => $now, 'created_at' => $now],
+                );
+            }
 
             $email = (string) env("JIRA_{$info['envPrefix']}_EMAIL", '');
             $token = (string) env("JIRA_{$info['envPrefix']}_API_TOKEN", '');

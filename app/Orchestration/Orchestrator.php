@@ -36,11 +36,17 @@ final class Orchestrator implements TaskOrchestrator
 
     public function startForTask(TaskItem $task, bool $returned, Project $project): Run
     {
-        $workingDir = $this->projects->resolve($project);
-
-        $assigneeRole = $this->resolveAssigneeRole($project, $task);
+        $assigneeAgent = $this->resolveAssigneeAgent($project, $task);
+        $assigneeRole = $assigneeAgent !== null ? Role::tryFrom($assigneeAgent->role) : null;
         $isWorkerAssignee = $assigneeRole !== null
             && in_array($assigneeRole, Role::plannableRoles(), true);
+
+        // Working dir is the assignee agent's chosen path within this project
+        // when an assignee agent matched; otherwise the PM agent's path (PM
+        // flow); otherwise the project default (legacy fallback).
+        $workingDir = $assigneeAgent !== null
+            ? $this->projects->resolveForAgent($project, $assigneeAgent)
+            : $this->resolvePmWorkingDir($project);
 
         $activeRun = Run::where('issue_key', $task->id)
             ->where('project_id', $project->id)
@@ -84,10 +90,11 @@ final class Orchestrator implements TaskOrchestrator
 
     /**
      * Look up which agent the Jira ticket is assigned to. Returns the
-     * Role of the matched agent, or null when the assignee maps to no
-     * agent on this project (service account, human, deleted user, …).
+     * AgentModel of the matched agent (one that is also attached to a
+     * path on this project), or null when the assignee maps to no such
+     * agent (service account, human, deleted user, unattached agent, …).
      */
-    private function resolveAssigneeRole(Project $project, TaskItem $task): ?Role
+    private function resolveAssigneeAgent(Project $project, TaskItem $task): ?AgentModel
     {
         $aid = trim($task->assigneeAccountId);
         if ($aid === '') return null;
@@ -103,9 +110,18 @@ final class Orchestrator implements TaskOrchestrator
             ->where('agents.enabled', true)
             ->first();
 
-        if (! $match instanceof AgentModel) return null;
+        return $match instanceof AgentModel ? $match : null;
+    }
 
-        return Role::tryFrom($match->role);
+    private function resolvePmWorkingDir(Project $project): string
+    {
+        try {
+            $pmModel = $this->agents->resolveModel($project, Role::ProjectManager);
+            return $this->projects->resolveForAgent($project, $pmModel);
+        } catch (Throwable) {
+            // No PM attached on this project — fall back to the project's default path.
+            return $this->projects->resolve($project);
+        }
     }
 
     // ---- Single-role (worker-assigned) flow ------------------------------
