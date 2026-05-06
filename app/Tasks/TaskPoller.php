@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace App\Tasks;
 
 use App\Models\Project;
+use App\Models\Run;
 use App\Models\SeenTask;
 use App\Orchestration\Contracts\TaskOrchestrator;
 use App\Support\AiTeamLog;
+use App\Tasks\Contracts\TaskTracker;
 use App\Tasks\Contracts\TrackerRegistry;
 use Throwable;
 
@@ -82,6 +84,54 @@ final class TaskPoller
             $count++;
         }
 
+        $this->reconcilePausedRuns($project, $tracker);
+
         return $count;
+    }
+
+    /**
+     * Paused runs only resume when their ticket re-enters the open queue,
+     * but a human can also abandon them by moving the ticket directly to
+     * Done. Those tickets fall out of the JQL match, so we check each
+     * paused run's current status here and let the orchestrator clean up
+     * (strip agent labels, clear assignee, mark run completed) when the
+     * ticket has been resolved externally.
+     */
+    private function reconcilePausedRuns(Project $project, TaskTracker $tracker): void
+    {
+        $paused = Run::where('project_id', $project->id)
+            ->where('status', Run::STATUS_PAUSED)
+            ->get();
+
+        foreach ($paused as $run) {
+            try {
+                if (! $tracker->isResolved($run->issue_key)) {
+                    continue;
+                }
+            } catch (Throwable $e) {
+                AiTeamLog::warning("[ai-team] paused-run reconcile: status check failed for {$run->issue_key}: {$e->getMessage()}", [
+                    'run_id'    => $run->id,
+                    'issue_key' => $run->issue_key,
+                    'exception' => $e::class,
+                ]);
+                continue;
+            }
+
+            AiTeamLog::info('[ai-team] paused-run reconcile: ticket resolved externally, aborting run', [
+                'run_id'    => $run->id,
+                'issue_key' => $run->issue_key,
+                'project'   => $project->name,
+            ]);
+
+            try {
+                $this->orchestrator->abortRunForExternalDone($run, $project);
+            } catch (Throwable $e) {
+                AiTeamLog::warning("[ai-team] paused-run reconcile: abort failed for {$run->issue_key}: {$e->getMessage()}", [
+                    'run_id'    => $run->id,
+                    'issue_key' => $run->issue_key,
+                    'exception' => $e::class,
+                ]);
+            }
+        }
     }
 }

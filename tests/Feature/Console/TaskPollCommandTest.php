@@ -31,6 +31,8 @@ it('runs a single tick and reports dispatches', function (): void {
         public function addComment(string $taskId, string $body, ?Role $author = null): void {}
         public function assign(string $taskId, Role $assignee, ?Role $author = null): void {}
         public function unassign(string $taskId): void {}
+        public function removeLabels(string $taskId, array $labels): void {}
+        public function isResolved(string $taskId): bool { return false; }
     };
 
     $registry = new class($fakeTracker) implements TrackerRegistry {
@@ -46,6 +48,7 @@ it('runs a single tick and reports dispatches', function (): void {
             $this->calls[] = $task->id;
             return Run::create(['issue_key' => $task->id, 'project_id' => $project->id, 'working_dir' => '/tmp']);
         }
+        public function abortRunForExternalDone(Run $run, Project $project): void {}
     };
 
     app()->instance(TrackerRegistry::class, $registry);

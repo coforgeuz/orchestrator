@@ -110,6 +110,8 @@ final class PromptComposer
         $commentsBlock = $this->workerCommentsBlock($item, $task);
         $delegationBlock = $this->delegationBlock($run, $task);
 
+        $description = trim($item->description) !== '' ? $item->description : '(no description)';
+
         return <<<PROMPT
             Task: {$item->id} — {$item->title}
             Working directory: {$run->working_dir}
@@ -125,8 +127,8 @@ final class PromptComposer
             Upstream agent output you can rely on:
             {$upstream}
             {$delegationBlock}
-            Original task context:
-            {$item->description}
+            Original task description (read this — it is the source of truth from the reporter):
+            {$description}
             {$commentsBlock}
             PROMPT;
     }
@@ -198,41 +200,56 @@ final class PromptComposer
     }
 
     /**
-     * If this subtask is being resumed after a clarification request, the
-     * latest comments contain the human's reply — surface them. Otherwise
-     * skip; the PM already digested earlier comments into the description.
+     * Surface every comment on the ticket to the worker, with replies added
+     * since the worker last started flagged separately. Workers in the
+     * single-role flow have no PM digesting comments for them, so they need
+     * the full thread; in the PM flow it is still cheap insurance against
+     * something the PM did not capture in the subtask description.
      */
     private function workerCommentsBlock(TaskItem $item, TaskRun $task): string
     {
-        if ($task->started_at === null || $item->comments === []) {
-            return '';
+        if ($item->comments === []) {
+            return "\n\nComments on this task (oldest first — read these, reviewer/reporter feedback lives here):\n(no comments)";
         }
 
-        $cutoff = $task->started_at;
-        $reply = array_values(array_filter(
+        $cutoffTs = $task->started_at?->getTimestamp();
+
+        $rendered = implode("\n", array_map(
+            static fn (TaskComment $c): string => "- [{$c->createdAt}] {$c->author}: {$c->body}",
             $item->comments,
-            static function (TaskComment $c) use ($cutoff): bool {
+        ));
+
+        $block = "\n\nComments on this task (oldest first — read these, reviewer/reporter feedback lives here):\n{$rendered}";
+
+        if ($cutoffTs === null) {
+            return $block;
+        }
+
+        $sinceResume = array_values(array_filter(
+            $item->comments,
+            static function (TaskComment $c) use ($cutoffTs): bool {
                 if ($c->createdAt === '') {
                     return false;
                 }
                 try {
-                    return (new DateTimeImmutable($c->createdAt))->getTimestamp() > $cutoff->getTimestamp();
+                    return (new DateTimeImmutable($c->createdAt))->getTimestamp() > $cutoffTs;
                 } catch (Throwable) {
                     return false;
                 }
             },
         ));
 
-        if ($reply === []) {
-            return '';
+        if ($sinceResume === []) {
+            return $block;
         }
 
-        $rendered = implode("\n", array_map(
+        $resumeRendered = implode("\n", array_map(
             static fn (TaskComment $c): string => "- [{$c->createdAt}] {$c->author}: {$c->body}",
-            $reply,
+            $sinceResume,
         ));
 
-        return "\n\nHuman replies since you last paused (read these — they answer your clarification request):\n{$rendered}";
+        return $block
+            . "\n\nReplies added since you last paused (these answer your clarification or update the request):\n{$resumeRendered}";
     }
 
     private function upstreamSummary(Run $run, TaskRun $task): string

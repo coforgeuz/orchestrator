@@ -580,6 +580,80 @@ final class Orchestrator implements TaskOrchestrator
         return $run->refresh();
     }
 
+    public function abortRunForExternalDone(Run $run, Project $project): void
+    {
+        if ($run->status === Run::STATUS_COMPLETED) {
+            return;
+        }
+
+        $tracker = $this->trackers->for($project);
+
+        // Strip agent-routing labels so a re-opened ticket doesn't
+        // immediately re-enter the queue on the same labels.
+        $labels = [];
+        foreach ($project->agents()->get()->unique('id') as $agent) {
+            foreach ((array) ($agent->labels ?? []) as $lbl) {
+                if (is_string($lbl) && trim($lbl) !== '') {
+                    $labels[] = trim($lbl);
+                }
+            }
+        }
+        $labels = array_values(array_unique($labels));
+
+        if ($labels !== []) {
+            try {
+                $tracker->removeLabels($run->issue_key, $labels);
+                AiTeamLog::info('[ai-team] external-done: agent labels stripped', [
+                    'action'    => 'task.labels.stripped',
+                    'run_id'    => $run->id,
+                    'issue_key' => $run->issue_key,
+                    'labels'    => $labels,
+                ]);
+            } catch (Throwable $e) {
+                AiTeamLog::warning("[ai-team] external-done: failed to strip labels on {$run->issue_key}: {$e->getMessage()}", [
+                    'run_id'    => $run->id,
+                    'issue_key' => $run->issue_key,
+                    'exception' => $e::class,
+                ]);
+            }
+        }
+
+        try {
+            $tracker->unassign($run->issue_key);
+            AiTeamLog::info("[ai-team] external-done: ticket {$run->issue_key} unassigned", [
+                'action'    => 'task.unassigned',
+                'run_id'    => $run->id,
+                'issue_key' => $run->issue_key,
+            ]);
+        } catch (Throwable $e) {
+            AiTeamLog::warning("[ai-team] external-done: failed to unassign {$run->issue_key}: {$e->getMessage()}", [
+                'action'    => 'task.unassign.failed',
+                'run_id'    => $run->id,
+                'issue_key' => $run->issue_key,
+                'exception' => $e::class,
+            ]);
+        }
+
+        $run->update([
+            'status'  => Run::STATUS_COMPLETED,
+            'summary' => trim((string) $run->summary) !== ''
+                ? $run->summary
+                : 'Run aborted: ticket was moved to Done outside ai-team while paused.',
+        ]);
+
+        AgentMessage::create([
+            'run_id' => $run->id,
+            'author' => 'system',
+            'body'   => 'Run aborted: ticket moved to a Done status outside ai-team. Agent labels stripped and assignee cleared.',
+        ]);
+
+        AiTeamLog::info('[ai-team] external-done: run marked completed', [
+            'action'    => 'run.aborted_external_done',
+            'run_id'    => $run->id,
+            'issue_key' => $run->issue_key,
+        ]);
+    }
+
     // ---- Shared helpers --------------------------------------------------
 
     private function refreshRunPayload(Run $run, TaskItem $task, Project $project, string $workingDir): void

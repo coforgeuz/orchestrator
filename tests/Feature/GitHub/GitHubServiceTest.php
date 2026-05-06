@@ -24,8 +24,10 @@ it('returns null when there is nothing to commit', function (): void {
 it('creates branch, commits, pushes, opens PR, returns URL on happy path', function (): void {
     $runner = (new FakeCommandRunner)
         ->queue('git status', stdout: ' M src/foo.ts')
+        ->queue('git rev-parse', exitCode: 1) // branch does not yet exist
         ->queue('git checkout', stdout: '')
         ->queue('git add', stdout: '')
+        ->queue('git diff', exitCode: 1) // something is staged
         ->queue('git commit', stdout: '')
         ->queue('git push', stdout: '')
         ->queue('gh pr', stdout: 'https://github.com/o/r/pull/42');
@@ -41,9 +43,31 @@ it('creates branch, commits, pushes, opens PR, returns URL on happy path', funct
 
     $cmds = $runner->commands();
     expect($cmds)->toContain(['git', 'status', '--porcelain']);
-    expect($cmds[1][0])->toBe('git');
-    expect($cmds[1][1])->toBe('checkout');
-    expect($cmds[1][3])->toBe('todo-1-todo-1-add-filter'); // branch name from key + title
+    $checkout = collect($cmds)->first(fn (array $c): bool => ($c[0] ?? null) === 'git' && ($c[1] ?? null) === 'checkout');
+    expect($checkout)->not->toBeNull();
+    expect($checkout[2])->toBe('-b');
+    expect($checkout[3])->toBe('todo-1-todo-1-add-filter'); // branch name from key + title
+});
+
+it('reuses an existing branch and skips the commit when nothing is staged', function (): void {
+    $runner = (new FakeCommandRunner)
+        ->queue('git status', stdout: ' M src/foo.ts')
+        ->queue('git rev-parse', exitCode: 0) // branch already exists
+        ->queue('git checkout', stdout: '')
+        ->queue('git add', stdout: '')
+        ->queue('git diff', exitCode: 0) // nothing staged
+        ->queue('git push', stdout: '')
+        ->queue('gh pr', stdout: 'https://github.com/o/r/pull/7');
+
+    $url = makeService($runner)->openPullRequest('/tmp', 'TODO-1', 'TODO-1: Add filter', '');
+
+    expect($url)->toBe('https://github.com/o/r/pull/7');
+
+    $cmds = $runner->commands();
+    expect(collect($cmds)->contains(fn (array $c): bool => ($c[0] ?? null) === 'git' && ($c[1] ?? null) === 'commit'))
+        ->toBeFalse();
+    $checkout = collect($cmds)->first(fn (array $c): bool => ($c[0] ?? null) === 'git' && ($c[1] ?? null) === 'checkout');
+    expect($checkout[2])->toBe('todo-1-todo-1-add-filter'); // no -b, plain switch
 });
 
 it('passes the working directory to every command', function (): void {

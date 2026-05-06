@@ -72,4 +72,13 @@ interface TaskTracker
      * @param  list<string>  $labels  case-sensitive label names to drop
      */
     public function removeLabels(string $taskId, array $labels): void;
+
+    /**
+     * Whether the task has been moved into a terminal/"done"-category
+     * state (Jira's `statusCategory.key === 'done'`, ClickUp's closed
+     * statuses, Trello's archived list, etc.). The poller uses this to
+     * detect paused runs whose ticket the human has resolved manually
+     * so we can clean up labels/assignee on our side.
+     */
+    public function isResolved(string $taskId): bool;
 }

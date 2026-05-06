@@ -33,6 +33,8 @@ function stubTrackerForSingleRole(): TrackerRegistry
         public function addComment(string $taskId, string $body, ?Role $author = null): void {}
         public function assign(string $taskId, Role $assignee, ?Role $author = null): void {}
         public function unassign(string $taskId): void {}
+        public function removeLabels(string $taskId, array $labels): void {}
+        public function isResolved(string $taskId): bool { return false; }
     };
     return new class($tracker) implements TrackerRegistry {
         public function __construct(private TaskTracker $tracker) {}

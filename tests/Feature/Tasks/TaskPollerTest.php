@@ -23,6 +23,8 @@ class FakeTracker implements TaskTracker
     public function addComment(string $taskId, string $body, ?Role $author = null): void {}
     public function assign(string $taskId, Role $assignee, ?Role $author = null): void {}
     public function unassign(string $taskId): void {}
+    public function removeLabels(string $taskId, array $labels): void {}
+    public function isResolved(string $taskId): bool { return false; }
 }
 
 class FakeRegistry implements TrackerRegistry
@@ -35,6 +37,7 @@ class FakeRegistry implements TrackerRegistry
 class CapturingOrchestrator implements TaskOrchestrator
 {
     public array $calls = [];
+    public array $aborts = [];
     public function startForTask(TaskItem $task, bool $returned, Project $project): Run
     {
         $this->calls[] = ['id' => $task->id, 'returned' => $returned, 'project' => $project->name];
@@ -43,6 +46,11 @@ class CapturingOrchestrator implements TaskOrchestrator
             'project_id' => $project->id,
             'working_dir' => '/tmp',
         ]);
+    }
+    public function abortRunForExternalDone(Run $run, Project $project): void
+    {
+        $this->aborts[] = ['run_id' => $run->id, 'issue_key' => $run->issue_key];
+        $run->update(['status' => Run::STATUS_COMPLETED]);
     }
 }
 

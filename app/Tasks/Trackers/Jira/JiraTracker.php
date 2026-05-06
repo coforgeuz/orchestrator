@@ -293,6 +293,19 @@ final class JiraTracker implements TaskTracker
             ->throw();
     }
 
+    public function isResolved(string $taskId): bool
+    {
+        $response = $this->client()
+            ->get($this->baseUrl . "/rest/api/3/issue/{$taskId}", [
+                'fields' => 'status',
+            ])
+            ->throw();
+
+        $category = strtolower((string) data_get($response->json(), 'fields.status.statusCategory.key', ''));
+
+        return $category === 'done';
+    }
+
     /**
      * Drop labels via Jira's atomic update operation. Runs as the
      * service account. Each label is sent as its own `remove` op so a

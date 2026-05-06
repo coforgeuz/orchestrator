@@ -61,4 +61,14 @@ final class TrelloTracker implements TaskTracker
     {
         throw new RuntimeException('TrelloTracker is not implemented yet.');
     }
+
+    public function removeLabels(string $taskId, array $labels): void
+    {
+        throw new RuntimeException('TrelloTracker is not implemented yet.');
+    }
+
+    public function isResolved(string $taskId): bool
+    {
+        throw new RuntimeException('TrelloTracker is not implemented yet.');
+    }
 }

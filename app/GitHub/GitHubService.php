@@ -34,25 +34,58 @@ final class GitHubService
 
         $branch = $this->branchNamer->name($issueKey, $title);
 
-        $this->mustRun(
-            ['git', 'checkout', '-b', $branch],
+        // Re-runs (a previous finalisation that failed mid-way, a paused
+        // run that resumed after partial work was already committed, etc.)
+        // can land here with the branch already present. Reuse it instead
+        // of failing on `checkout -b`.
+        $exists = $this->runner->run(
+            ['git', 'rev-parse', '--verify', '--quiet', "refs/heads/{$branch}"],
             $workingDir,
-            'create branch',
         );
+
+        if ($exists['exitCode'] === 0) {
+            $this->mustRun(
+                ['git', 'checkout', $branch],
+                $workingDir,
+                'switch to existing branch',
+            );
+        } else {
+            $this->mustRun(
+                ['git', 'checkout', '-b', $branch],
+                $workingDir,
+                'create branch',
+            );
+        }
 
         $this->mustRun(['git', 'add', '-A'], $workingDir, 'stage changes');
 
-        $this->mustRun(
-            ['git', 'commit', '-m', "{$issueKey}: {$title}"],
-            $workingDir,
-            'commit changes',
-        );
+        // Skip the commit when nothing is staged — happens on idempotent
+        // re-runs where the work is already committed on the branch.
+        $staged = $this->runner->run(['git', 'diff', '--cached', '--quiet'], $workingDir);
+        if ($staged['exitCode'] !== 0) {
+            $this->mustRun(
+                ['git', 'commit', '-m', "{$issueKey}: {$title}"],
+                $workingDir,
+                'commit changes',
+            );
+        }
 
         $this->mustRun(
             ['git', 'push', '-u', 'origin', $branch],
             $workingDir,
             'push branch',
         );
+
+        // If a PR is already open for this branch, return its URL rather
+        // than letting `gh pr create` fail with "a pull request already
+        // exists".
+        $existing = $this->runner->run(
+            ['gh', 'pr', 'view', $branch, '--json', 'url', '-q', '.url'],
+            $workingDir,
+        );
+        if ($existing['exitCode'] === 0 && trim($existing['stdout']) !== '') {
+            return trim($existing['stdout']);
+        }
 
         $pr = $this->mustRun(
             ['gh', 'pr', 'create', '--title', $title, '--body', $body],

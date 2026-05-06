@@ -59,4 +59,14 @@ final class ClickUpTracker implements TaskTracker
     {
         throw new RuntimeException('ClickUpTracker is not implemented yet.');
     }
+
+    public function removeLabels(string $taskId, array $labels): void
+    {
+        throw new RuntimeException('ClickUpTracker is not implemented yet.');
+    }
+
+    public function isResolved(string $taskId): bool
+    {
+        throw new RuntimeException('ClickUpTracker is not implemented yet.');
+    }
 }
