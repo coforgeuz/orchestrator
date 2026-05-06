@@ -30,13 +30,32 @@
         };
     @endphp
 
+    <div class="card" style="display:flex; align-items:center; gap:10px; padding:10px 14px; flex-wrap:wrap;">
+        <strong>Process control mode:</strong>
+        <span class="tag {{ $control['mode'] === 'dev' ? 'amber' : 'blue' }}">{{ strtoupper($control['mode']) }}</span>
+        <span class="muted" style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px;">{{ $control['source'] }}</span>
+        <span class="muted" style="margin-left:auto; font-size:12.5px;">
+            Switches automatically based on <code>APP_ENV</code> ({{ app()->environment() }}).
+        </span>
+    </div>
+
     <div class="health-grid">
         <div class="card health-card">
             <div class="card-head">
                 <h2><i class="fa-solid fa-satellite-dish" style="margin-right:6px;"></i> Task poller</h2>
-                <span class="tag {{ $stateClass($poller['state']) }}">{{ strtoupper($poller['state']) }}</span>
+                <div class="hstack">
+                    <span class="tag {{ $stateClass($poller['state']) }}">{{ strtoupper($poller['state']) }}</span>
+                    @if ($control['poller']['running'])
+                        <span class="tag green" title="{{ $control['poller']['detail'] }}">{{ $control['mode'] === 'dev' ? 'pid alive' : 'supervised' }}</span>
+                    @else
+                        <span class="tag gray" title="{{ $control['poller']['detail'] }}">not started</span>
+                    @endif
+                </div>
             </div>
             <p class="muted" style="margin:0 0 10px;">{{ $poller['message'] }}</p>
+            <div style="margin-bottom:10px;">
+                @include('admin._partials.process_controls', ['service' => 'poller', 'running' => $control['poller']['running'] ?? false])
+            </div>
             <table class="kv">
                 <tr><th>Poll interval</th><td>{{ $poller['interval_seconds'] }}s</td></tr>
                 <tr><th>Last tick</th><td>
@@ -59,7 +78,11 @@
             </table>
             @if ($poller['state'] !== 'ok')
                 <div class="help muted" style="margin-top:10px;">
-                    Start it with <code>php artisan task:poll</code> (looped) or <code>php artisan task:poll --once</code>.
+                    @if ($control['mode'] === 'dev')
+                        Click <strong>Start</strong> above (dev mode spawns a detached <code>php artisan task:poll</code> tracked by PID file).
+                    @else
+                        Configure the supervisor program name in <a href="{{ route('admin.settings.index') }}">Settings → Supervisor (production)</a>, then click Start above.
+                    @endif
                 </div>
             @endif
         </div>
@@ -67,9 +90,19 @@
         <div class="card health-card">
             <div class="card-head">
                 <h2><i class="fa-solid fa-conveyor-belt" style="margin-right:6px;"></i> Queue worker</h2>
-                <span class="tag {{ $stateClass($queue['state']) }}">{{ strtoupper($queue['state']) }}</span>
+                <div class="hstack">
+                    <span class="tag {{ $stateClass($queue['state']) }}">{{ strtoupper($queue['state']) }}</span>
+                    @if ($control['queue']['running'])
+                        <span class="tag green" title="{{ $control['queue']['detail'] }}">{{ $control['mode'] === 'dev' ? 'pid alive' : 'supervised' }}</span>
+                    @else
+                        <span class="tag gray" title="{{ $control['queue']['detail'] }}">not started</span>
+                    @endif
+                </div>
             </div>
             <p class="muted" style="margin:0 0 10px;">{{ $queue['message'] }}</p>
+            <div style="margin-bottom:10px;">
+                @include('admin._partials.process_controls', ['service' => 'queue', 'running' => $control['queue']['running'] ?? false])
+            </div>
             <table class="kv">
                 <tr><th>Worker heartbeat</th><td>
                     @if ($queue['last_tick'])
@@ -97,7 +130,11 @@
             </table>
             @if ($queue['state'] !== 'ok')
                 <div class="help muted" style="margin-top:10px;">
-                    Start it with <code>php artisan queue:work</code>.
+                    @if ($control['mode'] === 'dev')
+                        Click <strong>Start</strong> above (dev mode spawns a detached <code>php artisan queue:work</code> tracked by PID file).
+                    @else
+                        Configure the supervisor program name in <a href="{{ route('admin.settings.index') }}">Settings → Supervisor (production)</a>, then click Start above.
+                    @endif
                 </div>
             @endif
         </div>

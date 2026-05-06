@@ -2,6 +2,9 @@
 
 namespace App\Providers;
 
+use App\Support\ProcessControl\DevProcessControl;
+use App\Support\ProcessControl\ProcessControl;
+use App\Support\ProcessControl\SupervisorProcessControl;
 use App\Support\Settings;
 use Illuminate\Pagination\Paginator;
 use Illuminate\Queue\Events\JobFailed;
@@ -17,7 +20,11 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        $this->app->singleton(ProcessControl::class, function ($app) {
+            return $app->environment('local')
+                ? new DevProcessControl()
+                : new SupervisorProcessControl();
+        });
     }
 
     /**

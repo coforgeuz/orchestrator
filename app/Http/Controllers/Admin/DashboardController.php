@@ -11,10 +11,13 @@ use App\Models\Project;
 use App\Models\Run;
 use App\Models\TrackerConfig;
 use App\Support\Health;
+use App\Support\ProcessControl\ProcessControl;
 use Illuminate\View\View;
 
 final class DashboardController extends Controller
 {
+    public function __construct(private readonly ProcessControl $processes) {}
+
     public function index(): View
     {
         $runs = Run::query()
@@ -33,6 +36,12 @@ final class DashboardController extends Controller
             'runs'   => $runs,
             'poller' => Health::poller(),
             'queue'  => Health::queue(),
+            'control' => [
+                'mode'   => $this->processes->mode(),
+                'source' => $this->processes->source(),
+                'poller' => $this->processes->status('poller'),
+                'queue'  => $this->processes->status('queue'),
+            ],
         ]);
     }
 }

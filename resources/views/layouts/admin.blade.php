@@ -65,6 +65,9 @@
             @if (session('status'))
                 <div class="flash success">{{ session('status') }}</div>
             @endif
+            @if (session('error'))
+                <div class="flash error">{{ session('error') }}</div>
+            @endif
             @if ($errors->any())
                 <div class="flash error">
                     <strong>Validation failed:</strong>

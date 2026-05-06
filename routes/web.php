@@ -6,6 +6,7 @@ use App\Http\Controllers\Admin\AgentController;
 use App\Http\Controllers\Admin\AiDriverController;
 use App\Http\Controllers\Admin\DashboardController;
 use App\Http\Controllers\Admin\LogController;
+use App\Http\Controllers\Admin\ProcessController;
 use App\Http\Controllers\Admin\ProjectController;
 use App\Http\Controllers\Admin\RunController;
 use App\Http\Controllers\Admin\SettingController;
@@ -26,6 +27,10 @@ Route::middleware('auth')->prefix('admin')->name('admin.')->group(function (): v
     Route::get('runs/{run}', [RunController::class, 'show'])->name('runs.show');
 
     Route::get('logs', [LogController::class, 'index'])->name('logs.index');
+
+    Route::post('processes/{service}/start',   [ProcessController::class, 'start'])->name('processes.start');
+    Route::post('processes/{service}/stop',    [ProcessController::class, 'stop'])->name('processes.stop');
+    Route::post('processes/{service}/restart', [ProcessController::class, 'restart'])->name('processes.restart');
 
     Route::get('settings', [SettingController::class, 'index'])->name('settings.index');
     Route::post('settings', [SettingController::class, 'update'])->name('settings.update');

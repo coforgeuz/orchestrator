@@ -84,6 +84,50 @@ final class SettingsCatalog
                 'label'   => '"Review" status name',
                 'help'    => 'Status the finaliser transitions a ticket to once the run completes (PR opened).',
             ],
+
+            // Dev process control
+            [
+                'key'     => 'dev_php_binary',
+                'type'    => self::TYPE_STRING,
+                'default' => '',
+                'group'   => 'Dev process control',
+                'label'   => 'CLI php binary (dev mode)',
+                'help'    => 'Absolute path to the CLI php binary used to spawn task:poll / queue:work in dev mode. Leave blank to auto-detect (avoids php-fpm / php-cgi).',
+            ],
+
+            // Supervisor (production)
+            [
+                'key'     => 'supervisor_bin',
+                'type'    => self::TYPE_STRING,
+                'default' => 'supervisorctl',
+                'group'   => 'Supervisor (production)',
+                'label'   => 'supervisorctl binary',
+                'help'    => 'Path to the supervisorctl binary. Leave as "supervisorctl" to use $PATH lookup.',
+            ],
+            [
+                'key'     => 'supervisor_config_path',
+                'type'    => self::TYPE_STRING,
+                'default' => '',
+                'group'   => 'Supervisor (production)',
+                'label'   => 'supervisor config path',
+                'help'    => 'Absolute path to supervisord.conf. Leave blank to use the system default.',
+            ],
+            [
+                'key'     => 'supervisor_program_poller',
+                'type'    => self::TYPE_STRING,
+                'default' => 'ai-team-poller',
+                'group'   => 'Supervisor (production)',
+                'label'   => 'Poller program name',
+                'help'    => 'supervisord [program:…] entry that runs `php artisan task:poll`.',
+            ],
+            [
+                'key'     => 'supervisor_program_queue',
+                'type'    => self::TYPE_STRING,
+                'default' => 'ai-team-queue',
+                'group'   => 'Supervisor (production)',
+                'label'   => 'Queue program name',
+                'help'    => 'supervisord [program:…] entry that runs `php artisan queue:work`.',
+            ],
         ];
     }
 
