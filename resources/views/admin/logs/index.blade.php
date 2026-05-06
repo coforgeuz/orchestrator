@@ -54,53 +54,73 @@
             </div>
         </form>
 
-        @if ($logs->isEmpty())
-            <div class="empty">No log entries match these filters.</div>
-        @else
-            <table>
-                <thead>
-                    <tr>
-                        <th style="width: 165px;">Time</th>
-                        <th style="width: 80px;">Level</th>
-                        <th style="width: 110px;">Agent</th>
-                        <th style="width: 175px;">Action</th>
-                        <th style="width: 110px;">Issue</th>
-                        <th>Message</th>
+        @php
+            $streamUrl = route('admin.logs.json', array_filter([
+                'role'       => $filters['role'] ?: null,
+                'level'      => $filters['level'] ?: null,
+                'action'     => $filters['action'] ?: null,
+                'q'          => $filters['q'] ?: null,
+                'run_id'     => $filters['run_id'] ?: null,
+                'project_id' => $filters['project_id'] ?: null,
+            ]));
+            $maxId = $logs->isNotEmpty() ? (int) $logs->first()->id : 0;
+        @endphp
+
+        <div id="log-stream"
+             data-url="{{ $streamUrl }}"
+             data-since-id="{{ $maxId }}"
+             data-show-run="1"
+             style="display:flex; align-items:center; gap:10px; margin: 6px 0 10px;">
+            <span id="log-stream-indicator" class="tag green">● live</span>
+            <span id="log-stream-counter" class="muted" style="font-size:12px;"></span>
+        </div>
+
+        <div id="log-stream-empty" class="empty" style="{{ $logs->isEmpty() ? '' : 'display:none;' }}">No log entries match these filters.</div>
+        <table id="log-stream-table" style="{{ $logs->isEmpty() ? 'display:none;' : '' }}">
+            <thead>
+                <tr>
+                    <th style="width: 165px;">Time</th>
+                    <th style="width: 80px;">Level</th>
+                    <th style="width: 110px;">Agent</th>
+                    <th style="width: 175px;">Action</th>
+                    <th style="width: 110px;">Issue</th>
+                    <th>Message</th>
+                </tr>
+            </thead>
+            <tbody id="log-stream-body">
+                @foreach ($logs as $log)
+                    <tr class="log-row" data-log-id="{{ $log->id }}">
+                        <td class="mono">{{ $log->created_at?->toDateTimeString() }}</td>
+                        <td><span class="tag tag-level {{ $log->level }}">{{ $log->level }}</span></td>
+                        <td>
+                            @if ($log->agent_role)
+                                <span class="tag">{{ $log->agent_role }}</span>
+                            @else <span class="muted">—</span> @endif
+                        </td>
+                        <td>
+                            @if ($log->action)
+                                <code>{{ $log->action }}</code>
+                            @else <span class="muted">—</span> @endif
+                        </td>
+                        <td class="mono">
+                            @if ($log->run_id)
+                                <a href="{{ route('admin.runs.show', $log->run_id) }}#logs">{{ $log->issue_key ?? ('run #' . $log->run_id) }}</a>
+                            @else
+                                {{ $log->issue_key ?? '—' }}
+                            @endif
+                        </td>
+                        <td>
+                            <div>{{ $log->message }}</div>
+                            @if (! empty($log->context))
+                                <button type="button" class="ctx-toggle" onclick="this.nextElementSibling.classList.toggle('show')">show context</button>
+                                <pre class="ctx-pre">{{ json_encode($log->context, JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES) }}</pre>
+                            @endif
+                        </td>
                     </tr>
-                </thead>
-                <tbody>
-                    @foreach ($logs as $log)
-                        <tr class="log-row">
-                            <td class="mono">{{ $log->created_at?->toDateTimeString() }}</td>
-                            <td><span class="tag tag-level {{ $log->level }}">{{ $log->level }}</span></td>
-                            <td>
-                                @if ($log->agent_role)
-                                    <span class="tag">{{ $log->agent_role }}</span>
-                                @else <span class="muted">—</span> @endif
-                            </td>
-                            <td>
-                                @if ($log->action)
-                                    <code>{{ $log->action }}</code>
-                                @else <span class="muted">—</span> @endif
-                            </td>
-                            <td class="mono">
-                                @if ($log->run_id)
-                                    <a href="{{ route('admin.runs.show', $log->run_id) }}#logs">{{ $log->issue_key ?? ('run #' . $log->run_id) }}</a>
-                                @else
-                                    {{ $log->issue_key ?? '—' }}
-                                @endif
-                            </td>
-                            <td>
-                                <div>{{ $log->message }}</div>
-                                @if (! empty($log->context))
-                                    <button type="button" class="ctx-toggle" onclick="this.nextElementSibling.classList.toggle('show')">show context</button>
-                                    <pre class="ctx-pre">{{ json_encode($log->context, JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES) }}</pre>
-                                @endif
-                            </td>
-                        </tr>
-                    @endforeach
-                </tbody>
-            </table>
+                @endforeach
+            </tbody>
+        </table>
+        @if (! $logs->isEmpty())
             {{ $logs->links() }}
         @endif
     </div>

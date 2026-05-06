@@ -22,11 +22,14 @@ Route::post('/logout', [LoginController::class, 'destroy'])->name('logout');
 
 Route::middleware('auth')->prefix('admin')->name('admin.')->group(function (): void {
     Route::get('/', [DashboardController::class, 'index'])->name('dashboard');
+    Route::get('health.json', [DashboardController::class, 'health'])->name('health.json');
 
     Route::get('runs', [RunController::class, 'index'])->name('runs.index');
     Route::get('runs/{run}', [RunController::class, 'show'])->name('runs.show');
+    Route::get('runs/{run}/logs.json', [RunController::class, 'logsStream'])->name('runs.logs.json');
 
     Route::get('logs', [LogController::class, 'index'])->name('logs.index');
+    Route::get('logs.json', [LogController::class, 'stream'])->name('logs.json');
 
     Route::post('processes/restart-all',       [ProcessController::class, 'restartAll'])->name('processes.restart-all');
     Route::post('processes/{service}/start',   [ProcessController::class, 'start'])->name('processes.start');

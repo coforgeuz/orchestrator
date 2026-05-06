@@ -6,6 +6,7 @@
     <title>@yield('title', 'ai-team admin')</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" referrerpolicy="no-referrer">
     <link rel="stylesheet" href="{{ asset('css/admin.css') }}">
+    <script src="{{ asset('js/admin-live.js') }}" defer></script>
 </head>
 <body>
 <div class="app-shell">
