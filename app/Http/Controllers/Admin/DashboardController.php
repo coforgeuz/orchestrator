@@ -16,6 +16,12 @@ final class DashboardController extends Controller
 {
     public function index(): View
     {
+        $runs = Run::query()
+            ->latest('id')
+            ->with('project')
+            ->paginate(15)
+            ->withQueryString();
+
         return view('admin.dashboard', [
             'counts' => [
                 'projects' => Project::count(),
@@ -23,11 +29,7 @@ final class DashboardController extends Controller
                 'trackers' => TrackerConfig::count(),
                 'drivers'  => AiDriver::count(),
             ],
-            'recentRuns' => Run::query()
-                ->latest('id')
-                ->with('project')
-                ->limit(10)
-                ->get(),
+            'runs' => $runs,
         ]);
     }
 }

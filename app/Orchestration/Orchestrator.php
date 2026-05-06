@@ -49,10 +49,11 @@ final class Orchestrator implements TaskOrchestrator
             ->first();
 
         AiTeamLog::info('[ai-team] task pickup', [
+            'action'          => 'task.pickup',
             'tracker'         => $task->tracker,
             'issue_key'       => $task->id,
             'project'         => $project->name,
-            'assignee_role'   => $assigneeRole?->value,
+            'role'            => $assigneeRole?->value,
             'returned'        => $returned,
             'active_run_id'   => $activeRun?->id,
             'active_status'   => $activeRun?->status,
@@ -144,6 +145,7 @@ final class Orchestrator implements TaskOrchestrator
         ]);
 
         AiTeamLog::info('[ai-team] single-role run started', [
+            'action'      => 'run.started',
             'run_id'      => $run->id,
             'issue_key'   => $task->id,
             'role'        => $role->value,
@@ -191,9 +193,10 @@ final class Orchestrator implements TaskOrchestrator
         // most likely a stale run from a prior assignment. Spawn a fresh
         // single-role TaskRun on the same Run (avoids creating ghost runs).
         AiTeamLog::warning('[ai-team] worker pickup did not match any awaiting state — spawning fresh subtask', [
-            'run_id'   => $run->id,
-            'issue_key'=> $run->issue_key,
-            'role'     => $assignee->value,
+            'action'    => 'worker.spawn_fresh',
+            'run_id'    => $run->id,
+            'issue_key' => $run->issue_key,
+            'role'      => $assignee->value,
         ]);
 
         $existing = $run->tasks()->where('role', $assignee->value)
@@ -243,10 +246,11 @@ final class Orchestrator implements TaskOrchestrator
         ]);
 
         AiTeamLog::info('[ai-team] delegate spawned', [
+            'action'      => 'delegate.spawned',
             'run_id'      => $run->id,
             'issue_key'   => $run->issue_key,
+            'role'        => $assignee->value,
             'delegator'   => $delegator->role,
-            'delegate'    => $assignee->value,
             'task_run_id' => $delegate->id,
         ]);
 
@@ -277,6 +281,7 @@ final class Orchestrator implements TaskOrchestrator
         ]);
 
         AiTeamLog::info('[ai-team] delegator resuming after delegate response', [
+            'action'      => 'delegator.resumed',
             'run_id'      => $run->id,
             'task_run_id' => $delegator->id,
             'role'        => $delegator->role,
@@ -300,9 +305,17 @@ final class Orchestrator implements TaskOrchestrator
         );
         try {
             $tracker->assign($task->id, Role::ProjectManager, Role::ProjectManager);
+            AiTeamLog::info("[ai-team] task assigned to pm", [
+                'action'    => 'task.assigned',
+                'issue_key' => $task->id,
+                'role'      => Role::ProjectManager->value,
+            ]);
         } catch (Throwable $e) {
             AiTeamLog::warning("[ai-team] failed to assign {$task->id} to pm: {$e->getMessage()}", [
-                'issue_key' => $task->id, 'exception' => $e::class,
+                'action'    => 'task.assign.failed',
+                'issue_key' => $task->id,
+                'role'      => Role::ProjectManager->value,
+                'exception' => $e::class,
             ]);
         }
 
@@ -386,8 +399,10 @@ final class Orchestrator implements TaskOrchestrator
         }
 
         AiTeamLog::info('[ai-team] PM planning', [
+            'action'    => 'pm.planning',
             'run_id'    => $run->id,
             'issue_key' => $task->id,
+            'role'      => Role::ProjectManager->value,
             'driver'    => $pm->driverName(),
         ]);
 
@@ -403,8 +418,10 @@ final class Orchestrator implements TaskOrchestrator
         $items = $planResult->plan;
 
         AiTeamLog::info('[ai-team] PM produced plan', [
+            'action'     => 'pm.plan_produced',
             'run_id'     => $run->id,
             'issue_key'  => $task->id,
+            'role'       => Role::ProjectManager->value,
             'task_count' => count($items),
         ]);
 
@@ -461,13 +478,17 @@ final class Orchestrator implements TaskOrchestrator
     {
         try {
             $tracker->transition($taskId, $status);
-            AiTeamLog::info('[ai-team] task transitioned', [
+            AiTeamLog::info("[ai-team] task transitioned to {$status}", [
+                'action'    => 'task.transitioned',
                 'issue_key' => $taskId,
                 'to_status' => $status,
             ]);
         } catch (Throwable $e) {
             AiTeamLog::warning("[ai-team] failed to transition {$taskId} to {$status}: {$e->getMessage()}", [
-                'issue_key' => $taskId, 'exception' => $e::class,
+                'action'    => 'task.transition.failed',
+                'issue_key' => $taskId,
+                'to_status' => $status,
+                'exception' => $e::class,
             ]);
         }
     }
@@ -476,9 +497,18 @@ final class Orchestrator implements TaskOrchestrator
     {
         try {
             $tracker->addComment($taskId, $body, $author);
+            AiTeamLog::info("[ai-team] comment posted by {$author->value}", [
+                'action'    => 'comment.posted',
+                'issue_key' => $taskId,
+                'role'      => $author->value,
+                'preview'   => mb_substr($body, 0, 200),
+            ]);
         } catch (Throwable $e) {
             AiTeamLog::warning("[ai-team] failed to post comment on {$taskId}: {$e->getMessage()}", [
-                'issue_key' => $taskId, 'exception' => $e::class,
+                'action'    => 'comment.failed',
+                'issue_key' => $taskId,
+                'role'      => $author->value,
+                'exception' => $e::class,
             ]);
         }
     }

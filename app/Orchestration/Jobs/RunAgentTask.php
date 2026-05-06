@@ -69,6 +69,7 @@ final class RunAgentTask implements ShouldQueue
         }
 
         AiTeamLog::info('[ai-team] worker took task', [
+            'action'      => 'agent.took_task',
             'run_id'      => $run->id,
             'issue_key'   => $run->issue_key,
             'task_run_id' => $task->id,
@@ -89,7 +90,9 @@ final class RunAgentTask implements ShouldQueue
             $agent = $agents->make($project, $task->role);
 
             AiTeamLog::info('[ai-team] worker executing agent', [
+                'action'      => 'agent.executing',
                 'run_id'      => $run->id,
+                'issue_key'   => $run->issue_key,
                 'task_run_id' => $task->id,
                 'task_id'     => $task->task_id,
                 'role'        => $task->role,
@@ -131,7 +134,9 @@ final class RunAgentTask implements ShouldQueue
             ]);
 
             AiTeamLog::info('[ai-team] worker completed task', [
+                'action'        => 'agent.completed',
                 'run_id'        => $run->id,
+                'issue_key'     => $run->issue_key,
                 'task_run_id'   => $task->id,
                 'task_id'       => $task->task_id,
                 'role'          => $task->role,
@@ -158,7 +163,9 @@ final class RunAgentTask implements ShouldQueue
             ]);
 
             AiTeamLog::error('[ai-team] worker failed task', [
+                'action'      => 'agent.failed',
                 'run_id'      => $task->run_id,
+                'issue_key'   => $task->run?->issue_key,
                 'task_run_id' => $task->id,
                 'task_id'     => $task->task_id,
                 'role'        => $task->role,
@@ -195,10 +202,22 @@ final class RunAgentTask implements ShouldQueue
 
         try {
             $trackers->for($project)->assign($run->issue_key, $worker, $worker);
+            AiTeamLog::info("[ai-team] ticket claimed by {$worker->value}", [
+                'action'    => 'task.assigned',
+                'run_id'    => $run->id,
+                'issue_key' => $run->issue_key,
+                'role'      => $worker->value,
+            ]);
         } catch (Throwable $e) {
             AiTeamLog::warning(
                 "[ai-team] failed to claim {$run->issue_key} as {$worker->value}: {$e->getMessage()}",
-                ['run_id' => $run->id, 'exception' => $e::class]
+                [
+                    'action'    => 'task.assign.failed',
+                    'run_id'    => $run->id,
+                    'issue_key' => $run->issue_key,
+                    'role'      => $worker->value,
+                    'exception' => $e::class,
+                ]
             );
         }
     }
@@ -218,10 +237,25 @@ final class RunAgentTask implements ShouldQueue
 
         try {
             $trackers->for($project)->addComment($run->issue_key, $body, $role);
+            AiTeamLog::info("[ai-team] completion comment posted by {$role->value}", [
+                'action'      => 'comment.posted',
+                'run_id'      => $run->id,
+                'issue_key'   => $run->issue_key,
+                'task_run_id' => $task->id,
+                'role'        => $role->value,
+                'preview'     => mb_substr($body, 0, 200),
+            ]);
         } catch (Throwable $e) {
             AiTeamLog::warning(
                 "[ai-team] failed to post completion comment on {$run->issue_key}: {$e->getMessage()}",
-                ['run_id' => $run->id, 'task_run_id' => $task->id, 'exception' => $e::class]
+                [
+                    'action'      => 'comment.failed',
+                    'run_id'      => $run->id,
+                    'issue_key'   => $run->issue_key,
+                    'task_run_id' => $task->id,
+                    'role'        => $role->value,
+                    'exception'   => $e::class,
+                ]
             );
         }
     }
@@ -234,7 +268,9 @@ final class RunAgentTask implements ShouldQueue
 
         if (! $remaining) {
             AiTeamLog::info('[ai-team] all subtasks done, dispatching finaliser', [
-                'run_id' => $run->id, 'issue_key' => $run->issue_key,
+                'action'    => 'run.finalising',
+                'run_id'    => $run->id,
+                'issue_key' => $run->issue_key,
             ]);
             FinalizeRun::dispatch($run->id);
         }
@@ -257,10 +293,25 @@ final class RunAgentTask implements ShouldQueue
             if ($project !== null) {
                 $trackers->for($project)->addComment($run->issue_key, $body, $role);
             }
+            AiTeamLog::info("[ai-team] clarification requested by {$role->value}", [
+                'action'      => 'clarification.requested',
+                'run_id'      => $run->id,
+                'issue_key'   => $run->issue_key,
+                'task_run_id' => $task->id,
+                'role'        => $role->value,
+                'question'    => mb_substr($question, 0, 500),
+            ]);
         } catch (Throwable $e) {
             AiTeamLog::warning(
                 "[ai-team] failed to post clarification on {$run->issue_key}: {$e->getMessage()}",
-                ['run_id' => $run->id, 'task_run_id' => $task->id, 'exception' => $e::class]
+                [
+                    'action'      => 'comment.failed',
+                    'run_id'      => $run->id,
+                    'issue_key'   => $run->issue_key,
+                    'task_run_id' => $task->id,
+                    'role'        => $role->value,
+                    'exception'   => $e::class,
+                ]
             );
         }
 
@@ -331,24 +382,45 @@ final class RunAgentTask implements ShouldQueue
         $tracker = $trackers->for($project);
         try {
             $tracker->addComment($run->issue_key, $body, $role);
+            AiTeamLog::info("[ai-team] delegation requested by {$role->value} → {$target->value}", [
+                'action'      => 'delegation.requested',
+                'run_id'      => $run->id,
+                'issue_key'   => $run->issue_key,
+                'task_run_id' => $task->id,
+                'role'        => $role->value,
+                'to'          => $target->value,
+                'question'    => mb_substr($question, 0, 500),
+            ]);
         } catch (Throwable $e) {
             AiTeamLog::warning(
                 "[ai-team] failed to post delegation on {$run->issue_key}: {$e->getMessage()}",
-                ['run_id' => $run->id, 'task_run_id' => $task->id, 'exception' => $e::class]
+                [
+                    'action'      => 'comment.failed',
+                    'run_id'      => $run->id,
+                    'issue_key'   => $run->issue_key,
+                    'task_run_id' => $task->id,
+                    'role'        => $role->value,
+                    'exception'   => $e::class,
+                ]
             );
         }
 
         try {
             $tracker->assign($run->issue_key, $target, $role);
             AiTeamLog::info('[ai-team] delegation reassigned ticket', [
+                'action'    => 'task.assigned',
                 'run_id'    => $run->id,
                 'issue_key' => $run->issue_key,
+                'role'      => $target->value,
                 'from'      => $role->value,
-                'to'        => $target->value,
             ]);
         } catch (Throwable $e) {
             AiTeamLog::warning("[ai-team] failed to reassign {$run->issue_key} for delegation: {$e->getMessage()}", [
-                'run_id' => $run->id, 'exception' => $e::class,
+                'action'    => 'task.assign.failed',
+                'run_id'    => $run->id,
+                'issue_key' => $run->issue_key,
+                'role'      => $target->value,
+                'exception' => $e::class,
             ]);
         }
     }
@@ -382,14 +454,19 @@ final class RunAgentTask implements ShouldQueue
         try {
             $tracker->assign($run->issue_key, $delegatorRole, Role::from($delegate->role));
             AiTeamLog::info('[ai-team] delegate returning ticket to delegator', [
+                'action'    => 'delegate.returned',
                 'run_id'    => $run->id,
                 'issue_key' => $run->issue_key,
+                'role'      => $delegator->role,
                 'from'      => $delegate->role,
-                'to'        => $delegator->role,
             ]);
         } catch (Throwable $e) {
             AiTeamLog::warning("[ai-team] failed to return {$run->issue_key} to delegator: {$e->getMessage()}", [
-                'run_id' => $run->id, 'exception' => $e::class,
+                'action'    => 'task.assign.failed',
+                'run_id'    => $run->id,
+                'issue_key' => $run->issue_key,
+                'role'      => $delegator->role,
+                'exception' => $e::class,
             ]);
         }
     }

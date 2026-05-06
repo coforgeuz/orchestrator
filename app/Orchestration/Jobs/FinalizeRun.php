@@ -49,6 +49,7 @@ final class FinalizeRun implements ShouldQueue
         $tracker = $trackers->for($project);
 
         AiTeamLog::info('[ai-team] finaliser begin', [
+            'action'    => 'run.finalising',
             'run_id'    => $run->id,
             'issue_key' => $run->issue_key,
             'project'   => $project->name,
@@ -65,53 +66,120 @@ final class FinalizeRun implements ShouldQueue
                 title: "{$run->issue_key}: " . $this->primaryTitle($run),
                 body: $summary,
             );
+            if ($prUrl !== null) {
+                AiTeamLog::info("[ai-team] pull request opened for {$run->issue_key}", [
+                    'action'    => 'pr.opened',
+                    'run_id'    => $run->id,
+                    'issue_key' => $run->issue_key,
+                    'role'      => Role::ProjectManager->value,
+                    'pr_url'    => $prUrl,
+                ]);
+            } else {
+                AiTeamLog::info("[ai-team] no changes to open PR for {$run->issue_key}", [
+                    'action'    => 'pr.skipped',
+                    'run_id'    => $run->id,
+                    'issue_key' => $run->issue_key,
+                ]);
+            }
         } catch (Throwable $e) {
             AiTeamLog::warning("[ai-team] failed to open PR for {$run->issue_key}: {$e->getMessage()}", [
-                'run_id' => $run->id, 'exception' => $e::class,
+                'action'    => 'pr.failed',
+                'run_id'    => $run->id,
+                'issue_key' => $run->issue_key,
+                'exception' => $e::class,
             ]);
         }
 
         if ($prUrl !== null) {
             try {
                 $tracker->addComment($run->issue_key, "PR opened: {$prUrl}", Role::ProjectManager);
+                AiTeamLog::info("[ai-team] PR URL posted to {$run->issue_key}", [
+                    'action'    => 'comment.posted',
+                    'run_id'    => $run->id,
+                    'issue_key' => $run->issue_key,
+                    'role'      => Role::ProjectManager->value,
+                    'preview'   => "PR opened: {$prUrl}",
+                ]);
             } catch (Throwable $e) {
                 AiTeamLog::warning("[ai-team] failed to post PR URL to {$run->issue_key}: {$e->getMessage()}", [
-                    'run_id' => $run->id, 'exception' => $e::class,
+                    'action'    => 'comment.failed',
+                    'run_id'    => $run->id,
+                    'issue_key' => $run->issue_key,
+                    'role'      => Role::ProjectManager->value,
+                    'exception' => $e::class,
                 ]);
             }
         }
 
         try {
             $tracker->transition($run->issue_key, $reviewStatus);
+            AiTeamLog::info("[ai-team] task transitioned to {$reviewStatus}", [
+                'action'    => 'task.transitioned',
+                'run_id'    => $run->id,
+                'issue_key' => $run->issue_key,
+                'to_status' => $reviewStatus,
+            ]);
             try {
                 $tracker->addComment(
                     $run->issue_key,
                     "ai-team finished the run and moved this task to {$reviewStatus}.",
                     Role::ProjectManager,
                 );
+                AiTeamLog::info("[ai-team] review comment posted on {$run->issue_key}", [
+                    'action'    => 'comment.posted',
+                    'run_id'    => $run->id,
+                    'issue_key' => $run->issue_key,
+                    'role'      => Role::ProjectManager->value,
+                ]);
             } catch (Throwable $e) {
                 AiTeamLog::warning("[ai-team] failed to post {$reviewStatus} comment on {$run->issue_key}: {$e->getMessage()}", [
-                    'run_id' => $run->id, 'exception' => $e::class,
+                    'action'    => 'comment.failed',
+                    'run_id'    => $run->id,
+                    'issue_key' => $run->issue_key,
+                    'role'      => Role::ProjectManager->value,
+                    'exception' => $e::class,
                 ]);
             }
         } catch (Throwable $e) {
             AiTeamLog::warning("[ai-team] failed to transition {$run->issue_key} to {$reviewStatus}: {$e->getMessage()}", [
-                'run_id' => $run->id, 'exception' => $e::class,
+                'action'    => 'task.transition.failed',
+                'run_id'    => $run->id,
+                'issue_key' => $run->issue_key,
+                'to_status' => $reviewStatus,
+                'exception' => $e::class,
             ]);
         }
 
         try {
             $tracker->unassign($run->issue_key);
+            AiTeamLog::info("[ai-team] ticket {$run->issue_key} unassigned", [
+                'action'    => 'task.unassigned',
+                'run_id'    => $run->id,
+                'issue_key' => $run->issue_key,
+            ]);
             try {
                 $tracker->addComment($run->issue_key, 'ai-team cleared the assignee.', Role::ProjectManager);
+                AiTeamLog::info("[ai-team] unassign comment posted on {$run->issue_key}", [
+                    'action'    => 'comment.posted',
+                    'run_id'    => $run->id,
+                    'issue_key' => $run->issue_key,
+                    'role'      => Role::ProjectManager->value,
+                ]);
             } catch (Throwable $e) {
                 AiTeamLog::warning("[ai-team] failed to post unassign comment on {$run->issue_key}: {$e->getMessage()}", [
-                    'run_id' => $run->id, 'exception' => $e::class,
+                    'action'    => 'comment.failed',
+                    'run_id'    => $run->id,
+                    'issue_key' => $run->issue_key,
+                    'role'      => Role::ProjectManager->value,
+                    'exception' => $e::class,
                 ]);
             }
         } catch (Throwable $e) {
             AiTeamLog::warning("[ai-team] failed to unassign {$run->issue_key}: {$e->getMessage()}", [
-                'run_id' => $run->id, 'exception' => $e::class,
+                'action'    => 'task.unassign.failed',
+                'run_id'    => $run->id,
+                'issue_key' => $run->issue_key,
+                'exception' => $e::class,
             ]);
         }
 
@@ -125,6 +193,13 @@ final class FinalizeRun implements ShouldQueue
             'run_id' => $run->id,
             'author' => 'system',
             'body'   => "Run finalised. PR: " . ($prUrl ?? 'none'),
+        ]);
+
+        AiTeamLog::info("[ai-team] run completed", [
+            'action'    => 'run.completed',
+            'run_id'    => $run->id,
+            'issue_key' => $run->issue_key,
+            'pr_url'    => $prUrl,
         ]);
     }
 

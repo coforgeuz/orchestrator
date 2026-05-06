@@ -5,7 +5,9 @@ declare(strict_types=1);
 use App\Http\Controllers\Admin\AgentController;
 use App\Http\Controllers\Admin\AiDriverController;
 use App\Http\Controllers\Admin\DashboardController;
+use App\Http\Controllers\Admin\LogController;
 use App\Http\Controllers\Admin\ProjectController;
+use App\Http\Controllers\Admin\RunController;
 use App\Http\Controllers\Admin\SettingController;
 use App\Http\Controllers\Admin\TrackerConfigController;
 use App\Http\Controllers\Auth\LoginController;
@@ -19,6 +21,11 @@ Route::post('/logout', [LoginController::class, 'destroy'])->name('logout');
 
 Route::middleware('auth')->prefix('admin')->name('admin.')->group(function (): void {
     Route::get('/', [DashboardController::class, 'index'])->name('dashboard');
+
+    Route::get('runs', [RunController::class, 'index'])->name('runs.index');
+    Route::get('runs/{run}', [RunController::class, 'show'])->name('runs.show');
+
+    Route::get('logs', [LogController::class, 'index'])->name('logs.index');
 
     Route::resource('settings', SettingController::class)->except(['show']);
     Route::resource('drivers', AiDriverController::class)->except(['show']);

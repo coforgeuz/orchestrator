@@ -4,37 +4,89 @@ declare(strict_types=1);
 
 namespace App\Support;
 
+use App\Models\AgentLog;
 use Illuminate\Support\Facades\Log;
+use Throwable;
 
 /**
- * Thin wrapper around Log for the orchestration flow. Gated by the
- * `logging_enabled` row in ai_settings so the whole pipeline can be
- * silenced without touching call sites.
+ * Orchestration log facade. Writes structured rows into agent_logs so the
+ * admin UI can render them; falls back to Laravel's Log only if the DB
+ * write fails (so we never silently swallow operational telemetry).
+ *
+ * Gated by the `logging_enabled` ai_settings row.
  */
 final class AiTeamLog
 {
     public static function debug(string $message, array $context = []): void
     {
-        if (! self::enabled()) return;
-        Log::debug($message, $context);
+        self::write('debug', $message, $context);
     }
 
     public static function info(string $message, array $context = []): void
     {
-        if (! self::enabled()) return;
-        Log::info($message, $context);
+        self::write('info', $message, $context);
     }
 
     public static function warning(string $message, array $context = []): void
     {
-        if (! self::enabled()) return;
-        Log::warning($message, $context);
+        self::write('warning', $message, $context);
     }
 
     public static function error(string $message, array $context = []): void
     {
+        self::write('error', $message, $context);
+    }
+
+    private static function write(string $level, string $message, array $context): void
+    {
         if (! self::enabled()) return;
-        Log::error($message, $context);
+
+        $runId      = self::pull($context, 'run_id');
+        $taskRunId  = self::pull($context, 'task_run_id');
+        $agentId    = self::pull($context, 'agent_id');
+        $agentRole  = self::pull($context, 'role') ?? self::pull($context, 'agent_role');
+        $issueKey   = self::pull($context, 'issue_key');
+        $action     = self::pull($context, 'action') ?? self::inferAction($message);
+
+        try {
+            AgentLog::create([
+                'run_id'      => is_numeric($runId) ? (int) $runId : null,
+                'task_run_id' => is_numeric($taskRunId) ? (int) $taskRunId : null,
+                'agent_id'    => is_numeric($agentId) ? (int) $agentId : null,
+                'agent_role'  => $agentRole !== null ? (string) $agentRole : null,
+                'issue_key'   => $issueKey !== null ? (string) $issueKey : null,
+                'action'      => $action !== null ? (string) $action : null,
+                'level'       => $level,
+                'message'     => $message,
+                'context'     => $context !== [] ? $context : null,
+            ]);
+        } catch (Throwable $e) {
+            Log::log($level, $message, $context + ['_log_persist_error' => $e->getMessage()]);
+        }
+    }
+
+    private static function pull(array &$context, string $key): mixed
+    {
+        if (! array_key_exists($key, $context)) return null;
+        $value = $context[$key];
+        unset($context[$key]);
+        return $value;
+    }
+
+    /**
+     * Best-effort extraction of an action slug from a free-form message,
+     * so legacy call sites still get a tag in the UI without code edits.
+     */
+    private static function inferAction(string $message): ?string
+    {
+        $clean = trim(preg_replace('/^\[ai-team\]\s*/', '', $message) ?? '');
+        if ($clean === '') return null;
+        $first = strtok($clean, ":");
+        $first = $first === false ? $clean : $first;
+        $slug = strtolower(trim($first));
+        $slug = preg_replace('/[^a-z0-9]+/', '_', $slug) ?? '';
+        $slug = trim($slug, '_');
+        return $slug === '' ? null : substr($slug, 0, 64);
     }
 
     private static function enabled(): bool
