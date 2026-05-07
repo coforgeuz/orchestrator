@@ -11,6 +11,7 @@ use App\Models\Project;
 use App\Models\Run;
 use App\Models\TaskRun;
 use App\Support\AiTeamLog;
+use App\Support\LiveAgentOutput;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -77,6 +78,31 @@ final class RunController extends Controller
                 'started_at'  => $tr->started_at?->toIso8601String(),
                 'finished_at' => $tr->finished_at?->toIso8601String(),
             ])->values(),
+        ]);
+    }
+
+    /**
+     * Realtime stdout/stderr buffer for an in-flight agent CLI process.
+     * Returns the current accumulated output and whether the TaskRun is
+     * still running, so the UI can stop polling when execution ends.
+     * The buffer is intentionally ephemeral: cleared by the worker on
+     * completion and never persisted to the DB.
+     */
+    public function liveOutput(Run $run, TaskRun $taskRun): JsonResponse
+    {
+        if ($taskRun->run_id !== $run->id) {
+            abort(404);
+        }
+
+        $buffer = LiveAgentOutput::get($taskRun->id);
+        $running = $taskRun->status === TaskRun::STATUS_RUNNING;
+
+        return response()->json([
+            'task_run_id' => $taskRun->id,
+            'status'      => $taskRun->status,
+            'running'     => $running,
+            'output'      => $buffer ?? '',
+            'has_buffer'  => $buffer !== null,
         ]);
     }
 

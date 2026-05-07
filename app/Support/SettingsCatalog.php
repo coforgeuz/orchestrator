@@ -49,6 +49,14 @@ final class SettingsCatalog
 
             // Workers
             [
+                'key'     => 'worker_enabled',
+                'type'    => self::TYPE_BOOL,
+                'default' => true,
+                'group'   => 'Workers',
+                'label'   => 'Queue worker enabled',
+                'help'    => 'Whether a queue worker is expected to be running. When off, the dashboard reports the queue worker as disabled instead of "looks down" and skips the heartbeat staleness check.',
+            ],
+            [
                 'key'     => 'job_timeout',
                 'type'    => self::TYPE_INT,
                 'default' => 1800,

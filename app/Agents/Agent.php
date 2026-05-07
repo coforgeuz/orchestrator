@@ -27,12 +27,14 @@ class Agent
         string $userPrompt,
         ?string $workingDirectory = null,
         ?\Closure $onProcessStarted = null,
+        ?\Closure $onChunk = null,
     ): string {
         return $this->driver->generate(
             systemPrompt: $this->systemPrompt,
             userPrompt: $userPrompt,
             workingDirectory: $workingDirectory,
             onProcessStarted: $onProcessStarted,
+            onChunk: $onChunk,
         );
     }
 

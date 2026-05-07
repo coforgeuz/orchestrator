@@ -185,7 +185,7 @@ final class JiraTracker implements TaskTracker
 
     public function transition(string $taskId, string $targetStatusName): void
     {
-        $needle = strtolower(trim($targetStatusName));
+        $needle = mb_strtolower(trim($targetStatusName), 'UTF-8');
         $transitions = $this->getTransitions($taskId);
 
         $match = $this->findTransition($transitions, $needle, exact: true)
@@ -217,15 +217,15 @@ final class JiraTracker implements TaskTracker
     private function findTransition(array $transitions, string $needle, bool $exact): ?array
     {
         foreach ($transitions as $t) {
-            $name = strtolower($t['name']);
-            $to   = strtolower($t['to_name']);
+            $name = mb_strtolower($t['name'], 'UTF-8');
+            $to   = mb_strtolower($t['to_name'], 'UTF-8');
 
             if ($exact) {
                 if ($name === $needle || $to === $needle) {
                     return $t;
                 }
             } else {
-                if ($needle !== '' && (str_contains($name, $needle) || str_contains($to, $needle))) {
+                if ($needle !== '' && (mb_stripos($name, $needle, 0, 'UTF-8') !== false || mb_stripos($to, $needle, 0, 'UTF-8') !== false)) {
                     return $t;
                 }
             }
@@ -366,12 +366,14 @@ final class JiraTracker implements TaskTracker
             is_array($rawLabels) ? $rawLabels : [],
         ), static fn (string $l): bool => $l !== ''));
 
-        // Fingerprint folds labels in so re-labeling a previously-seen
-        // ticket re-triggers the poller. statuscategorychangedate alone
-        // doesn't change on label edits.
+        // Fingerprint folds labels and the issue's `updated` timestamp in so
+        // re-labeling, description edits, and other field changes on a
+        // previously-seen ticket all re-trigger the poller.
+        // statuscategorychangedate alone only changes on status moves.
         $sortedLabels = $labels;
         sort($sortedLabels, SORT_STRING);
         $fingerprint = (string) ($fields['statuscategorychangedate'] ?? '')
+            . '|updated:' . (string) ($fields['updated'] ?? '')
             . '|labels:' . implode(',', array_map('strtolower', $sortedLabels));
 
         return new TaskItem(

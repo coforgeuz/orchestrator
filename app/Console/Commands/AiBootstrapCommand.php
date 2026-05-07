@@ -39,6 +39,7 @@ final class AiBootstrapCommand extends Command
     private function seedSettings(): void
     {
         $this->setIfMissing('logging_enabled', env('AI_TEAM_LOG_ENABLED', true) ? '1' : '0');
+        $this->setIfMissing('worker_enabled', env('AI_TEAM_WORKER_ENABLED', true) ? '1' : '0');
         $this->setIfMissing('job_timeout', (string) env('AI_TEAM_JOB_TIMEOUT', 1800));
         $this->setIfMissing('log_output_max', (string) env('AI_TEAM_LOG_OUTPUT_MAX', 4000));
         $this->setIfMissing('status_in_progress', (string) env('TRACKER_STATUS_IN_PROGRESS', 'In Progress'));

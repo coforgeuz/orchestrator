@@ -36,6 +36,7 @@ final class CliLlmDriver implements LlmDriver
         string $userPrompt,
         ?string $workingDirectory = null,
         ?\Closure $onProcessStarted = null,
+        ?\Closure $onChunk = null,
     ): string {
         $prompt = $systemPrompt === ''
             ? $userPrompt
@@ -47,7 +48,16 @@ final class CliLlmDriver implements LlmDriver
             timeout: $this->timeout,
         );
 
-        $process->start();
+        // Stream chunks to the UI's live-output buffer as the CLI emits
+        // them. The full output is still captured by Symfony's Process
+        // and returned via getOutput() at the end.
+        $streamer = $onChunk !== null
+            ? static function (string $type, string $data) use ($onChunk): void {
+                $onChunk($data, $type === Process::ERR ? 'err' : 'out');
+            }
+            : null;
+
+        $process->start($streamer);
 
         if ($onProcessStarted !== null) {
             $pid = $process->getPid();

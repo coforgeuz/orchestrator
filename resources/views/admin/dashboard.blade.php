@@ -25,10 +25,11 @@
 
     @php
         $stateClass = fn (string $s) => match ($s) {
-            'ok'      => 'green',
-            'stale'   => 'amber',
-            'down'    => 'red',
-            default   => 'gray',
+            'ok'       => 'green',
+            'stale'    => 'amber',
+            'down'     => 'red',
+            'disabled' => 'gray',
+            default    => 'gray',
         };
     @endphp
 
@@ -125,7 +126,7 @@
                     <span id="queue-last-activity-rel" data-ts="{{ $queue['last_activity']?->toIso8601String() }}" data-empty="never">{{ $queue['last_activity']?->diffForHumans() ?? 'never' }}</span>
                 </td></tr>
             </table>
-            @if ($queue['state'] !== 'ok')
+            @if (! in_array($queue['state'], ['ok', 'disabled'], true))
                 <div class="help muted" style="margin-top:10px;">
                     @if ($control['mode'] === 'dev')
                         Click <strong>Start</strong> above (dev mode spawns a detached <code>php artisan queue:work</code> tracked by PID file).

@@ -13,6 +13,7 @@ use App\Models\TaskRun;
 use App\Orchestration\DependencyChecker;
 use App\Orchestration\PromptComposer;
 use App\Support\AiTeamLog;
+use App\Support\LiveAgentOutput;
 use App\Support\ProjectResolver;
 use App\Support\Settings;
 use App\Tasks\Contracts\TrackerRegistry;
@@ -126,6 +127,11 @@ final class RunAgentTask implements ShouldQueue
                 'working_dir' => $workingDir,
             ]);
 
+            // Reset any leftover live-output buffer from a prior run on
+            // the same TaskRun (e.g. a parse-retry round trip).
+            LiveAgentOutput::clear($task->id);
+
+            $taskRunId = $task->id;
             $rawOutput = $agent->execute(
                 userPrompt: $composer->forWorker($item, $run, $task, $workingDir),
                 workingDirectory: $workingDir,
@@ -135,7 +141,16 @@ final class RunAgentTask implements ShouldQueue
                     // updated/deleted in the meantime.
                     $task->forceFill(['cli_pid' => $pid])->saveQuietly();
                 },
+                onChunk: static function (string $chunk, string $stream) use ($taskRunId): void {
+                    LiveAgentOutput::append($taskRunId, $chunk);
+                },
             );
+
+            // Live buffer is purely ephemeral — once the agent has
+            // returned, the final output lives on the TaskRun row, so
+            // drop the cache entry. Cleared again in the catch block
+            // for failure paths.
+            LiveAgentOutput::clear($task->id);
 
             AgentMessage::create([
                 'run_id'      => $run->id,
@@ -204,6 +219,8 @@ final class RunAgentTask implements ShouldQueue
 
             $this->dispatchReadyDependents($task, $deps);
         } catch (Throwable $e) {
+            LiveAgentOutput::clear($task->id);
+
             $task->update([
                 'status'      => TaskRun::STATUS_FAILED,
                 'output'      => '[' . $e::class . '] ' . $e->getMessage(),

@@ -98,12 +98,31 @@
                             <td><span data-ts="{{ $tr->finished_at?->toIso8601String() }}" data-empty="—">{{ $tr->finished_at?->diffForHumans() ?? '—' }}</span></td>
                             <td class="actions">
                                 <a class="btn sm ghost" href="{{ route('admin.runs.show', ['run' => $run, 'task_run_id' => $tr->id]) }}#logs">Logs</a>
+                                <button type="button"
+                                        class="btn sm ghost live-output-toggle"
+                                        data-task-run-id="{{ $tr->id }}"
+                                        data-task-id="{{ $tr->task_id }}"
+                                        data-role="{{ $tr->role }}"
+                                        data-url="{{ route('admin.runs.tasks.live-output', ['run' => $run, 'taskRun' => $tr->id]) }}">
+                                    Live
+                                </button>
                             </td>
                         </tr>
                     @endforeach
                 </tbody>
             </table>
         @endif
+
+        <div id="live-output-panel" style="display:none; margin-top:14px; border:1px solid #e2e2e8; border-radius:6px; background:#0f111a; color:#e6e6e6;">
+            <div style="display:flex; align-items:center; gap:10px; padding:8px 12px; border-bottom:1px solid #2a2d3a; background:#181a24;">
+                <strong style="color:#fff;">Live output</strong>
+                <span id="live-output-target" class="muted" style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px;"></span>
+                <span id="live-output-state" class="tag" style="margin-left:auto;"></span>
+                <button type="button" id="live-output-close" class="btn sm ghost">Close</button>
+            </div>
+            <pre id="live-output-pre" style="margin:0; padding:10px 12px; max-height:420px; overflow:auto; white-space:pre-wrap; word-break:break-word; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; line-height:1.45;"></pre>
+            <div id="live-output-empty" class="muted" style="padding:10px 12px; font-size:12px;">Waiting for output…</div>
+        </div>
     </div>
 
     <div class="card" id="logs">
@@ -216,4 +235,112 @@
             {{ $logs->links() }}
         @endif
     </div>
+
+    <script>
+    (function () {
+        'use strict';
+
+        const panel    = document.getElementById('live-output-panel');
+        const preEl    = document.getElementById('live-output-pre');
+        const emptyEl  = document.getElementById('live-output-empty');
+        const stateEl  = document.getElementById('live-output-state');
+        const targetEl = document.getElementById('live-output-target');
+        const closeBtn = document.getElementById('live-output-close');
+        if (!panel || !preEl) return;
+
+        let activeUrl = null;
+        let activeTaskRunId = null;
+        let timer = null;
+
+        function applyState(running) {
+            if (!stateEl) return;
+            stateEl.textContent = running ? '● live' : 'idle';
+            stateEl.className = 'tag ' + (running ? 'green' : 'gray');
+        }
+
+        function stop() {
+            if (timer) {
+                clearTimeout(timer);
+                timer = null;
+            }
+        }
+
+        function close() {
+            stop();
+            activeUrl = null;
+            activeTaskRunId = null;
+            panel.style.display = 'none';
+            preEl.textContent = '';
+            if (emptyEl) emptyEl.style.display = '';
+        }
+
+        async function tick() {
+            if (!activeUrl) return;
+            try {
+                const res = await fetch(activeUrl, { headers: { 'Accept': 'application/json' }, credentials: 'same-origin' });
+                if (!res.ok) throw new Error('http ' + res.status);
+                const data = await res.json();
+                const output = (data && typeof data.output === 'string') ? data.output : '';
+                if (output.length > 0) {
+                    if (emptyEl) emptyEl.style.display = 'none';
+                    if (preEl.textContent !== output) {
+                        const wasNearBottom = (preEl.scrollHeight - preEl.scrollTop - preEl.clientHeight) < 40;
+                        preEl.textContent = output;
+                        if (wasNearBottom) preEl.scrollTop = preEl.scrollHeight;
+                    }
+                } else if (!data.running) {
+                    if (emptyEl) {
+                        emptyEl.style.display = '';
+                        emptyEl.textContent = data.has_buffer === false
+                            ? 'No live output captured (task is ' + (data.status || 'idle') + ').'
+                            : 'Waiting for output…';
+                    }
+                }
+                applyState(!!data.running);
+
+                if (data.running) {
+                    timer = setTimeout(tick, 1500);
+                } else {
+                    timer = setTimeout(() => {
+                        if (activeTaskRunId) {
+                            applyState(false);
+                        }
+                    }, 0);
+                }
+            } catch (_e) {
+                // transient — try again shortly
+                timer = setTimeout(tick, 3000);
+            }
+        }
+
+        document.querySelectorAll('.live-output-toggle').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const url = btn.getAttribute('data-url');
+                const taskRunId = btn.getAttribute('data-task-run-id');
+                const taskId = btn.getAttribute('data-task-id') || '';
+                const role = btn.getAttribute('data-role') || '';
+
+                if (activeTaskRunId === taskRunId && panel.style.display !== 'none') {
+                    close();
+                    return;
+                }
+
+                stop();
+                activeUrl = url;
+                activeTaskRunId = taskRunId;
+                if (targetEl) targetEl.textContent = taskId + (role ? ' (' + role + ')' : '');
+                preEl.textContent = '';
+                if (emptyEl) {
+                    emptyEl.style.display = '';
+                    emptyEl.textContent = 'Waiting for output…';
+                }
+                applyState(false);
+                panel.style.display = '';
+                tick();
+            });
+        });
+
+        if (closeBtn) closeBtn.addEventListener('click', close);
+    })();
+    </script>
 @endsection

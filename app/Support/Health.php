@@ -21,10 +21,11 @@ use Throwable;
  */
 final class Health
 {
-    public const STATE_OK      = 'ok';
-    public const STATE_STALE   = 'stale';
-    public const STATE_DOWN    = 'down';
-    public const STATE_UNKNOWN = 'unknown';
+    public const STATE_OK       = 'ok';
+    public const STATE_STALE    = 'stale';
+    public const STATE_DOWN     = 'down';
+    public const STATE_UNKNOWN  = 'unknown';
+    public const STATE_DISABLED = 'disabled';
 
     public static function poller(): array
     {
@@ -86,7 +87,12 @@ final class Health
         // Anything newer than 60s means a worker is alive.
         $heartbeatStaleAfter = 60;
 
-        if ($lastTick === null) {
+        $enabled = Settings::bool('worker_enabled', true);
+
+        if (! $enabled) {
+            $state = self::STATE_DISABLED;
+            $message = 'Queue worker is disabled (worker_enabled=false).';
+        } elseif ($lastTick === null) {
             $state = self::STATE_DOWN;
             $message = 'No queue worker has ever checked in. Start it with `php artisan queue:work`.';
         } elseif ($lastTick->diffInSeconds(now()) > $heartbeatStaleAfter) {

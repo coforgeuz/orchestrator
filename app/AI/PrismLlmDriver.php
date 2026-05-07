@@ -30,6 +30,7 @@ final class PrismLlmDriver implements LlmDriver
         string $userPrompt,
         ?string $workingDirectory = null,
         ?\Closure $onProcessStarted = null,
+        ?\Closure $onChunk = null,
     ): string {
         $request = Prism::text()
             ->using($this->provider, $this->model, $this->providerConfig)
