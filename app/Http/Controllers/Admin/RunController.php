@@ -23,7 +23,7 @@ final class RunController extends Controller
     public function logsStream(Request $request, Run $run): JsonResponse
     {
         $sinceId = (int) $request->query('since_id', 0);
-        $limit   = max(1, min(100, (int) $request->query('limit', 40)));
+        $limit = max(1, min(100, (int) $request->query('limit', 40)));
 
         $query = AgentLog::query()
             ->forRun($run->id)
@@ -53,30 +53,32 @@ final class RunController extends Controller
 
         return response()->json([
             'logs' => $logs->map(fn (AgentLog $log) => [
-                'id'               => $log->id,
-                'created_at'       => $log->created_at?->toIso8601String(),
+                'id' => $log->id,
+                'created_at' => $log->created_at?->toIso8601String(),
                 'created_at_human' => $log->created_at?->toDateTimeString(),
-                'level'            => $log->level,
-                'agent_role'       => $log->agent_role,
-                'action'           => $log->action,
-                'message'          => $log->message,
-                'context'          => $log->context,
+                'level' => $log->level,
+                'agent_role' => $log->agent_role,
+                'action' => $log->action,
+                'message' => $log->message,
+                'context' => $log->context,
             ])->values(),
             'max_id' => (int) (AgentLog::query()->forRun($run->id)->max('id') ?? 0),
             'run' => [
-                'status'     => $run->status,
-                'pr_url'     => $run->pr_url,
+                'status' => $run->status,
+                'pr_url' => $run->pr_url,
                 'updated_at' => $run->updated_at?->toIso8601String(),
-                'summary'    => $run->summary,
+                'summary' => $run->summary,
             ],
             'tasks' => $run->tasks->map(fn ($tr) => [
-                'id'          => $tr->id,
-                'task_id'     => $tr->task_id,
-                'role'        => $tr->role,
-                'title'       => $tr->title,
-                'status'      => $tr->status,
-                'started_at'  => $tr->started_at?->toIso8601String(),
+                'id' => $tr->id,
+                'task_id' => $tr->task_id,
+                'role' => $tr->role,
+                'title' => $tr->title,
+                'status' => $tr->status,
+                'started_at' => $tr->started_at?->toIso8601String(),
                 'finished_at' => $tr->finished_at?->toIso8601String(),
+                'logs_url' => route('admin.runs.show', ['run' => $run, 'task_run_id' => $tr->id]).'#logs',
+                'live_output_url' => route('admin.runs.tasks.live-output', ['run' => $run, 'taskRun' => $tr->id]),
             ])->values(),
         ]);
     }
@@ -97,13 +99,16 @@ final class RunController extends Controller
         $buffer = LiveAgentOutput::get($taskRun->id);
         $running = $taskRun->status === TaskRun::STATUS_RUNNING;
 
+        // JSON_INVALID_UTF8_SUBSTITUTE belt-and-suspenders: get() already
+        // sanitises the buffer, but an invalid byte slipping in elsewhere
+        // shouldn't 500 the polling endpoint.
         return response()->json([
             'task_run_id' => $taskRun->id,
-            'status'      => $taskRun->status,
-            'running'     => $running,
-            'output'      => $buffer ?? '',
-            'has_buffer'  => $buffer !== null,
-        ]);
+            'status' => $taskRun->status,
+            'running' => $running,
+            'output' => $buffer ?? '',
+            'has_buffer' => $buffer !== null,
+        ], 200, [], JSON_INVALID_UTF8_SUBSTITUTE);
     }
 
     public function index(Request $request): View
@@ -125,7 +130,7 @@ final class RunController extends Controller
         $runs = $query->paginate(20)->withQueryString();
 
         return view('admin.runs.index', [
-            'runs'     => $runs,
+            'runs' => $runs,
             'projects' => Project::orderBy('name')->get(['id', 'name']),
             'statuses' => [
                 Run::STATUS_PENDING,
@@ -135,9 +140,9 @@ final class RunController extends Controller
                 Run::STATUS_FAILED,
             ],
             'filters' => [
-                'status'     => $status ?? '',
+                'status' => $status ?? '',
                 'project_id' => $request->query('project_id', ''),
-                'q'          => $needle ?? '',
+                'q' => $needle ?? '',
             ],
         ]);
     }
@@ -170,15 +175,15 @@ final class RunController extends Controller
             ->pluck('action');
 
         return view('admin.runs.show', [
-            'run'              => $run,
-            'logs'             => $logs,
-            'roles'            => Role::cases(),
+            'run' => $run,
+            'logs' => $logs,
+            'roles' => Role::cases(),
             'availableActions' => $availableActions,
-            'workingDirs'      => $workingDirs,
+            'workingDirs' => $workingDirs,
             'filters' => [
-                'role'        => (string) $request->query('role', ''),
-                'level'       => (string) $request->query('level', ''),
-                'action'      => (string) $request->query('action', ''),
+                'role' => (string) $request->query('role', ''),
+                'level' => (string) $request->query('level', ''),
+                'action' => (string) $request->query('action', ''),
                 'task_run_id' => (string) $request->query('task_run_id', ''),
             ],
         ]);
@@ -192,9 +197,9 @@ final class RunController extends Controller
 
         DB::transaction(function () use ($run): void {
             $run->update([
-                'status'            => Run::STATUS_STOPPED,
+                'status' => Run::STATUS_STOPPED,
                 'stop_requested_at' => now(),
-                'summary'           => trim((string) $run->summary) !== ''
+                'summary' => trim((string) $run->summary) !== ''
                     ? $run->summary
                     : 'Stopped by operator.',
             ]);
@@ -205,7 +210,7 @@ final class RunController extends Controller
                     TaskRun::STATUS_FAILED,
                 ])
                 ->update([
-                    'status'      => TaskRun::STATUS_FAILED,
+                    'status' => TaskRun::STATUS_FAILED,
                     'finished_at' => now(),
                 ]);
         });
@@ -213,14 +218,16 @@ final class RunController extends Controller
         $killed = $this->killRunningCliProcesses($run);
 
         AiTeamLog::warning("[ai-team] run {$run->issue_key} stopped by operator", [
-            'action'         => 'run.stopped',
-            'run_id'         => $run->id,
-            'issue_key'      => $run->issue_key,
-            'killed_pids'    => $killed,
+            'action' => 'run.stopped',
+            'run_id' => $run->id,
+            'issue_key' => $run->issue_key,
+            'killed_pids' => $killed,
         ]);
 
         $msg = "Run {$run->issue_key} stopped.";
-        if ($killed !== []) $msg .= ' Killed PIDs: ' . implode(', ', $killed) . '.';
+        if ($killed !== []) {
+            $msg .= ' Killed PIDs: '.implode(', ', $killed).'.';
+        }
 
         return back()->with('status', $msg);
     }
@@ -247,7 +254,9 @@ final class RunController extends Controller
 
         $signalled = [];
         foreach ($pids as $pid) {
-            if ($pid <= 0) continue;
+            if ($pid <= 0) {
+                continue;
+            }
             if (@posix_kill($pid, 15)) { // SIGTERM
                 $signalled[] = $pid;
             }
@@ -297,7 +306,9 @@ final class RunController extends Controller
                 $path = (string) $r->path;
                 $grouped[$role] ??= [];
                 foreach ($grouped[$role] as $existing) {
-                    if ($existing['path'] === $path) continue 2;
+                    if ($existing['path'] === $path) {
+                        continue 2;
+                    }
                 }
                 $grouped[$role][] = ['path' => $path, 'label' => $r->label];
             }
@@ -309,7 +320,10 @@ final class RunController extends Controller
             $covered = false;
             foreach ($grouped as $entries) {
                 foreach ($entries as $entry) {
-                    if ($entry['path'] === $run->working_dir) { $covered = true; break 2; }
+                    if ($entry['path'] === $run->working_dir) {
+                        $covered = true;
+                        break 2;
+                    }
                 }
             }
             if (! $covered) {

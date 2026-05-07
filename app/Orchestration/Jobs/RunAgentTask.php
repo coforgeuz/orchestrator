@@ -30,7 +30,7 @@ use Throwable;
 
 final class RunAgentTask implements ShouldQueue
 {
-    use Dispatchable, Queueable, InteractsWithQueue, SerializesModels;
+    use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
     public int $tries = 120;
 
@@ -56,13 +56,15 @@ final class RunAgentTask implements ShouldQueue
         if ($task === null || $task->status !== TaskRun::STATUS_PENDING) {
             AiTeamLog::debug('[ai-team] worker skip (not pending)', [
                 'task_run_id' => $this->taskRunId,
-                'status'      => $task?->status,
+                'status' => $task?->status,
             ]);
+
             return;
         }
 
         if (! $deps->isReady($task)) {
             $this->release(30);
+
             return;
         }
 
@@ -75,33 +77,42 @@ final class RunAgentTask implements ShouldQueue
         // Honor a stop request placed on the run before this task started.
         if ($run->stop_requested_at !== null) {
             $task->update([
-                'status'      => TaskRun::STATUS_FAILED,
-                'output'      => 'Stopped by operator before starting.',
+                'status' => TaskRun::STATUS_FAILED,
+                'output' => 'Stopped by operator before starting.',
                 'finished_at' => now(),
             ]);
             AiTeamLog::info('[ai-team] worker skipped — run stopped', [
-                'action'      => 'agent.stopped',
-                'run_id'      => $run->id,
+                'action' => 'agent.stopped',
+                'run_id' => $run->id,
                 'task_run_id' => $task->id,
-                'role'        => $task->role,
+                'role' => $task->role,
             ]);
+
             return;
         }
 
         AiTeamLog::info('[ai-team] worker took task', [
-            'action'      => 'agent.took_task',
-            'run_id'      => $run->id,
-            'issue_key'   => $run->issue_key,
+            'action' => 'agent.took_task',
+            'run_id' => $run->id,
+            'issue_key' => $run->issue_key,
             'task_run_id' => $task->id,
-            'task_id'     => $task->task_id,
-            'role'        => $task->role,
-            'title'       => $task->title,
+            'task_id' => $task->task_id,
+            'role' => $task->role,
+            'title' => $task->title,
         ]);
 
         $task->update([
-            'status'     => TaskRun::STATUS_RUNNING,
+            'status' => TaskRun::STATUS_RUNNING,
             'started_at' => now(),
         ]);
+
+        // A TaskRun is going active — the parent Run cannot legitimately stay
+        // in PAUSED. Resume paths that dispatched this job (sibling wake-ups,
+        // dependent dispatch, fresh spawn) don't always touch Run.status, so
+        // flip it here to keep the dashboard/show page in sync with reality.
+        if ($run->status === Run::STATUS_PAUSED) {
+            $run->update(['status' => Run::STATUS_RUNNING]);
+        }
 
         $this->claimTicket($run, Role::from($task->role), $trackers);
 
@@ -117,13 +128,13 @@ final class RunAgentTask implements ShouldQueue
             $workingDir = $projects->resolveForAgent($project, $agentModel);
 
             AiTeamLog::info('[ai-team] worker executing agent', [
-                'action'      => 'agent.executing',
-                'run_id'      => $run->id,
-                'issue_key'   => $run->issue_key,
+                'action' => 'agent.executing',
+                'run_id' => $run->id,
+                'issue_key' => $run->issue_key,
                 'task_run_id' => $task->id,
-                'task_id'     => $task->task_id,
-                'role'        => $task->role,
-                'driver'      => $agent->driverName(),
+                'task_id' => $task->task_id,
+                'role' => $task->role,
+                'driver' => $agent->driverName(),
                 'working_dir' => $workingDir,
             ]);
 
@@ -153,10 +164,10 @@ final class RunAgentTask implements ShouldQueue
             LiveAgentOutput::clear($task->id);
 
             AgentMessage::create([
-                'run_id'      => $run->id,
+                'run_id' => $run->id,
                 'task_run_id' => $task->id,
-                'author'      => $task->role,
-                'body'        => $rawOutput,
+                'author' => $task->role,
+                'body' => $rawOutput,
             ]);
 
             $role = Role::from($task->role);
@@ -169,42 +180,46 @@ final class RunAgentTask implements ShouldQueue
                 // feedback about what went wrong so it can resubmit valid
                 // output. Only after a few retries do we give up and FAIL.
                 $this->retryAfterParseFailure($task, $run, $rawOutput, $parseError);
+
                 return;
             }
 
             if ($parsed->needsClarification) {
                 $this->pauseForClarification($task, $run, $rawOutput, (string) $parsed->question, $trackers);
+
                 return;
             }
 
             if ($parsed->needsDelegation && $parsed->delegationTarget !== null) {
                 $this->pauseForDelegation($task, $run, $rawOutput, $parsed->delegationTarget, (string) $parsed->question, $trackers);
+
                 return;
             }
 
             if ($parsed->needsWait && $parsed->waitOnTaskId !== null) {
                 $this->pauseForSibling($task, $run, $rawOutput, $parsed->waitOnTaskId, (string) $parsed->question);
+
                 return;
             }
 
             $renderedOutput = $parsed->toText();
 
             $task->update([
-                'status'      => TaskRun::STATUS_COMPLETED,
-                'output'      => $renderedOutput,
-                'cli_pid'     => null,
+                'status' => TaskRun::STATUS_COMPLETED,
+                'output' => $renderedOutput,
+                'cli_pid' => null,
                 'finished_at' => now(),
             ]);
 
             AiTeamLog::info('[ai-team] worker completed task', [
-                'action'        => 'agent.completed',
-                'run_id'        => $run->id,
-                'issue_key'     => $run->issue_key,
-                'task_run_id'   => $task->id,
-                'task_id'       => $task->task_id,
-                'role'          => $task->role,
+                'action' => 'agent.completed',
+                'run_id' => $run->id,
+                'issue_key' => $run->issue_key,
+                'task_run_id' => $task->id,
+                'task_id' => $task->task_id,
+                'role' => $task->role,
                 'output_length' => strlen($renderedOutput),
-                'output'        => $this->truncateOutput($renderedOutput),
+                'output' => $this->truncateOutput($renderedOutput),
             ]);
 
             $this->postCompletionComment($task, $run, $role, $renderedOutput, $trackers);
@@ -214,6 +229,7 @@ final class RunAgentTask implements ShouldQueue
             // finalise — instead, hand the ticket back to the delegator.
             if ($task->delegated_from_task_run_id !== null) {
                 $this->returnToDelegator($task, $run, $trackers);
+
                 return;
             }
 
@@ -222,21 +238,21 @@ final class RunAgentTask implements ShouldQueue
             LiveAgentOutput::clear($task->id);
 
             $task->update([
-                'status'      => TaskRun::STATUS_FAILED,
-                'output'      => '[' . $e::class . '] ' . $e->getMessage(),
-                'cli_pid'     => null,
+                'status' => TaskRun::STATUS_FAILED,
+                'output' => '['.$e::class.'] '.$e->getMessage(),
+                'cli_pid' => null,
                 'finished_at' => now(),
             ]);
 
             AiTeamLog::error('[ai-team] worker failed task', [
-                'action'      => 'agent.failed',
-                'run_id'      => $task->run_id,
-                'issue_key'   => $task->run?->issue_key,
+                'action' => 'agent.failed',
+                'run_id' => $task->run_id,
+                'issue_key' => $task->run?->issue_key,
                 'task_run_id' => $task->id,
-                'task_id'     => $task->task_id,
-                'role'        => $task->role,
-                'exception'   => $e::class,
-                'message'     => $e->getMessage(),
+                'task_id' => $task->task_id,
+                'role' => $task->role,
+                'exception' => $e::class,
+                'message' => $e->getMessage(),
             ]);
 
             throw $e;
@@ -254,8 +270,12 @@ final class RunAgentTask implements ShouldQueue
 
         foreach ($candidates as $dep) {
             $depList = $dep->depends_on ?? [];
-            if (! in_array($justFinished->task_id, $depList, true)) continue;
-            if (! $deps->isReady($dep)) continue;
+            if (! in_array($justFinished->task_id, $depList, true)) {
+                continue;
+            }
+            if (! $deps->isReady($dep)) {
+                continue;
+            }
 
             self::dispatch($dep->id);
         }
@@ -273,18 +293,18 @@ final class RunAgentTask implements ShouldQueue
 
         foreach ($awaiters as $awaiter) {
             $awaiter->update([
-                'status'          => TaskRun::STATUS_PENDING,
+                'status' => TaskRun::STATUS_PENDING,
                 'wait_on_task_id' => null,
-                'started_at'      => null,
+                'started_at' => null,
             ]);
 
             AiTeamLog::info('[ai-team] sibling completed, waking awaiter', [
-                'action'             => 'awaiter.resumed',
-                'run_id'             => $awaiter->run_id,
-                'task_run_id'        => $awaiter->id,
-                'task_id'            => $awaiter->task_id,
-                'role'               => $awaiter->role,
-                'completed_task_id'  => $justFinished->task_id,
+                'action' => 'awaiter.resumed',
+                'run_id' => $awaiter->run_id,
+                'task_run_id' => $awaiter->id,
+                'task_id' => $awaiter->task_id,
+                'role' => $awaiter->role,
+                'completed_task_id' => $justFinished->task_id,
             ]);
 
             self::dispatch($awaiter->id);
@@ -294,24 +314,26 @@ final class RunAgentTask implements ShouldQueue
     private function claimTicket(Run $run, Role $worker, TrackerRegistry $trackers): void
     {
         $project = $run->project;
-        if ($project === null) return;
+        if ($project === null) {
+            return;
+        }
 
         try {
             $trackers->for($project)->assign($run->issue_key, $worker, $worker);
             AiTeamLog::info("[ai-team] ticket claimed by {$worker->value}", [
-                'action'    => 'task.assigned',
-                'run_id'    => $run->id,
+                'action' => 'task.assigned',
+                'run_id' => $run->id,
                 'issue_key' => $run->issue_key,
-                'role'      => $worker->value,
+                'role' => $worker->value,
             ]);
         } catch (Throwable $e) {
             AiTeamLog::warning(
                 "[ai-team] failed to claim {$run->issue_key} as {$worker->value}: {$e->getMessage()}",
                 [
-                    'action'    => 'task.assign.failed',
-                    'run_id'    => $run->id,
+                    'action' => 'task.assign.failed',
+                    'run_id' => $run->id,
                     'issue_key' => $run->issue_key,
-                    'role'      => $worker->value,
+                    'role' => $worker->value,
                     'exception' => $e::class,
                 ]
             );
@@ -326,7 +348,9 @@ final class RunAgentTask implements ShouldQueue
         TrackerRegistry $trackers,
     ): void {
         $project = $run->project;
-        if ($project === null) return;
+        if ($project === null) {
+            return;
+        }
 
         $prefix = $role->commentPrefix();
         $body = "{$prefix} Subtask {$task->task_id} ({$task->title}) — done.\n\n{$output}";
@@ -334,23 +358,23 @@ final class RunAgentTask implements ShouldQueue
         try {
             $trackers->for($project)->addComment($run->issue_key, $body, $role);
             AiTeamLog::info("[ai-team] completion comment posted by {$role->value}", [
-                'action'      => 'comment.posted',
-                'run_id'      => $run->id,
-                'issue_key'   => $run->issue_key,
+                'action' => 'comment.posted',
+                'run_id' => $run->id,
+                'issue_key' => $run->issue_key,
                 'task_run_id' => $task->id,
-                'role'        => $role->value,
-                'preview'     => mb_substr($body, 0, 200),
+                'role' => $role->value,
+                'preview' => mb_substr($body, 0, 200),
             ]);
         } catch (Throwable $e) {
             AiTeamLog::warning(
                 "[ai-team] failed to post completion comment on {$run->issue_key}: {$e->getMessage()}",
                 [
-                    'action'      => 'comment.failed',
-                    'run_id'      => $run->id,
-                    'issue_key'   => $run->issue_key,
+                    'action' => 'comment.failed',
+                    'run_id' => $run->id,
+                    'issue_key' => $run->issue_key,
                     'task_run_id' => $task->id,
-                    'role'        => $role->value,
-                    'exception'   => $e::class,
+                    'role' => $role->value,
+                    'exception' => $e::class,
                 ]
             );
         }
@@ -364,8 +388,8 @@ final class RunAgentTask implements ShouldQueue
 
         if (! $remaining) {
             AiTeamLog::info('[ai-team] all subtasks done, dispatching finaliser', [
-                'action'    => 'run.finalising',
-                'run_id'    => $run->id,
+                'action' => 'run.finalising',
+                'run_id' => $run->id,
                 'issue_key' => $run->issue_key,
             ]);
             FinalizeRun::dispatch($run->id);
@@ -382,7 +406,7 @@ final class RunAgentTask implements ShouldQueue
         $role = Role::from($task->role);
         $prefix = $role->commentPrefix();
         $body = "{$prefix} Clarification requested for subtask {$task->task_id} ({$task->title}):\n\n{$question}\n\n"
-              . 'Reply on this task and move it back to To Do to resume.';
+              .'Reply on this task and move it back to To Do to resume.';
 
         try {
             $project = $run->project;
@@ -390,30 +414,30 @@ final class RunAgentTask implements ShouldQueue
                 $trackers->for($project)->addComment($run->issue_key, $body, $role);
             }
             AiTeamLog::info("[ai-team] clarification requested by {$role->value}", [
-                'action'      => 'clarification.requested',
-                'run_id'      => $run->id,
-                'issue_key'   => $run->issue_key,
+                'action' => 'clarification.requested',
+                'run_id' => $run->id,
+                'issue_key' => $run->issue_key,
                 'task_run_id' => $task->id,
-                'role'        => $role->value,
-                'question'    => mb_substr($question, 0, 500),
+                'role' => $role->value,
+                'question' => mb_substr($question, 0, 500),
             ]);
         } catch (Throwable $e) {
             AiTeamLog::warning(
                 "[ai-team] failed to post clarification on {$run->issue_key}: {$e->getMessage()}",
                 [
-                    'action'      => 'comment.failed',
-                    'run_id'      => $run->id,
-                    'issue_key'   => $run->issue_key,
+                    'action' => 'comment.failed',
+                    'run_id' => $run->id,
+                    'issue_key' => $run->issue_key,
                     'task_run_id' => $task->id,
-                    'role'        => $role->value,
-                    'exception'   => $e::class,
+                    'role' => $role->value,
+                    'exception' => $e::class,
                 ]
             );
         }
 
         $task->update([
-            'status'      => TaskRun::STATUS_AWAITING_CLARIFICATION,
-            'output'      => $output,
+            'status' => TaskRun::STATUS_AWAITING_CLARIFICATION,
+            'output' => $output,
             'finished_at' => null,
         ]);
 
@@ -437,10 +461,10 @@ final class RunAgentTask implements ShouldQueue
         $run->update(['status' => Run::STATUS_PAUSED]);
 
         AgentMessage::create([
-            'run_id'      => $run->id,
+            'run_id' => $run->id,
             'task_run_id' => $task->id,
-            'author'      => 'system',
-            'body'        => "Run paused: {$task->role} requested clarification.\n\n{$question}",
+            'author' => 'system',
+            'body' => "Run paused: {$task->role} requested clarification.\n\n{$question}",
         ]);
     }
 
@@ -464,47 +488,49 @@ final class RunAgentTask implements ShouldQueue
         $body = "{$prefix} Delegating subtask {$task->task_id} ({$task->title}) to {$target->value}:\n\n{$question}";
 
         $task->update([
-            'status'              => TaskRun::STATUS_AWAITING_DELEGATION,
-            'delegated_to_role'   => $target->value,
+            'status' => TaskRun::STATUS_AWAITING_DELEGATION,
+            'delegated_to_role' => $target->value,
             'delegation_question' => $question,
-            'output'              => $output,
-            'finished_at'         => null,
+            'output' => $output,
+            'finished_at' => null,
         ]);
 
         $run->update(['status' => Run::STATUS_PAUSED]);
 
         AgentMessage::create([
-            'run_id'      => $run->id,
+            'run_id' => $run->id,
             'task_run_id' => $task->id,
-            'author'      => 'system',
-            'body'        => "Run paused: {$role->value} delegated to {$target->value}.\n\n{$question}",
+            'author' => 'system',
+            'body' => "Run paused: {$role->value} delegated to {$target->value}.\n\n{$question}",
         ]);
 
         $project = $run->project;
-        if ($project === null) return;
+        if ($project === null) {
+            return;
+        }
 
         $tracker = $trackers->for($project);
         try {
             $tracker->addComment($run->issue_key, $body, $role);
             AiTeamLog::info("[ai-team] delegation requested by {$role->value} → {$target->value}", [
-                'action'      => 'delegation.requested',
-                'run_id'      => $run->id,
-                'issue_key'   => $run->issue_key,
+                'action' => 'delegation.requested',
+                'run_id' => $run->id,
+                'issue_key' => $run->issue_key,
                 'task_run_id' => $task->id,
-                'role'        => $role->value,
-                'to'          => $target->value,
-                'question'    => mb_substr($question, 0, 500),
+                'role' => $role->value,
+                'to' => $target->value,
+                'question' => mb_substr($question, 0, 500),
             ]);
         } catch (Throwable $e) {
             AiTeamLog::warning(
                 "[ai-team] failed to post delegation on {$run->issue_key}: {$e->getMessage()}",
                 [
-                    'action'      => 'comment.failed',
-                    'run_id'      => $run->id,
-                    'issue_key'   => $run->issue_key,
+                    'action' => 'comment.failed',
+                    'run_id' => $run->id,
+                    'issue_key' => $run->issue_key,
                     'task_run_id' => $task->id,
-                    'role'        => $role->value,
-                    'exception'   => $e::class,
+                    'role' => $role->value,
+                    'exception' => $e::class,
                 ]
             );
         }
@@ -512,18 +538,18 @@ final class RunAgentTask implements ShouldQueue
         try {
             $tracker->assign($run->issue_key, $target, $role);
             AiTeamLog::info('[ai-team] delegation reassigned ticket', [
-                'action'    => 'task.assigned',
-                'run_id'    => $run->id,
+                'action' => 'task.assigned',
+                'run_id' => $run->id,
                 'issue_key' => $run->issue_key,
-                'role'      => $target->value,
-                'from'      => $role->value,
+                'role' => $target->value,
+                'from' => $role->value,
             ]);
         } catch (Throwable $e) {
             AiTeamLog::warning("[ai-team] failed to reassign {$run->issue_key} for delegation: {$e->getMessage()}", [
-                'action'    => 'task.assign.failed',
-                'run_id'    => $run->id,
+                'action' => 'task.assign.failed',
+                'run_id' => $run->id,
                 'issue_key' => $run->issue_key,
-                'role'      => $target->value,
+                'role' => $target->value,
                 'exception' => $e::class,
             ]);
         }
@@ -548,61 +574,62 @@ final class RunAgentTask implements ShouldQueue
 
         if ($retries > $max) {
             $task->update([
-                'status'        => TaskRun::STATUS_FAILED,
-                'output'        => "[parse failure after {$max} retries] " . $parseError->getMessage()
-                                   . "\n\nLast raw output:\n" . $rawOutput,
-                'cli_pid'       => null,
+                'status' => TaskRun::STATUS_FAILED,
+                'output' => "[parse failure after {$max} retries] ".$parseError->getMessage()
+                                   ."\n\nLast raw output:\n".$rawOutput,
+                'cli_pid' => null,
                 'parse_retries' => $retries,
-                'finished_at'   => now(),
+                'finished_at' => now(),
             ]);
 
             AiTeamLog::error('[ai-team] worker exhausted parse retries', [
-                'action'      => 'agent.parse_exhausted',
-                'run_id'      => $run->id,
-                'issue_key'   => $run->issue_key,
+                'action' => 'agent.parse_exhausted',
+                'run_id' => $run->id,
+                'issue_key' => $run->issue_key,
                 'task_run_id' => $task->id,
-                'task_id'     => $task->task_id,
-                'role'        => $task->role,
-                'retries'     => $retries,
-                'message'     => $parseError->getMessage(),
+                'task_id' => $task->task_id,
+                'role' => $task->role,
+                'retries' => $retries,
+                'message' => $parseError->getMessage(),
             ]);
+
             return;
         }
 
         $feedback = "Your previous response could not be parsed by the orchestrator and was rejected.\n\n"
-            . "Parser error: " . $parseError->getMessage() . "\n\n"
-            . "Common causes: real newlines or unescaped quotes inside JSON string values, "
-            . "trailing prose after the closing brace, missing required fields, wrong 'action'.\n\n"
-            . "Re-emit your response as a SINGLE valid JSON object only. No markdown fences, no prose. "
-            . "Pick one action from: complete | needs_clarification | needs_delegation | needs_wait. "
-            . "Escape every embedded \\\" and \\n inside string values.";
+            .'Parser error: '.$parseError->getMessage()."\n\n"
+            .'Common causes: real newlines or unescaped quotes inside JSON string values, '
+            ."trailing prose after the closing brace, missing required fields, wrong 'action'.\n\n"
+            .'Re-emit your response as a SINGLE valid JSON object only. No markdown fences, no prose. '
+            .'Pick one action from: complete | needs_clarification | needs_delegation | needs_wait. '
+            .'Escape every embedded \\" and \\n inside string values.';
 
         AgentMessage::create([
-            'run_id'      => $run->id,
+            'run_id' => $run->id,
             'task_run_id' => $task->id,
-            'author'      => 'system',
-            'body'        => "[parse_feedback] {$feedback}",
+            'author' => 'system',
+            'body' => "[parse_feedback] {$feedback}",
         ]);
 
         $task->update([
-            'status'        => TaskRun::STATUS_PENDING,
-            'output'        => $rawOutput,
-            'cli_pid'       => null,
+            'status' => TaskRun::STATUS_PENDING,
+            'output' => $rawOutput,
+            'cli_pid' => null,
             'parse_retries' => $retries,
-            'started_at'    => null,
-            'finished_at'   => null,
+            'started_at' => null,
+            'finished_at' => null,
         ]);
 
         AiTeamLog::warning('[ai-team] worker output failed to parse, retrying', [
-            'action'      => 'agent.parse_retry',
-            'run_id'      => $run->id,
-            'issue_key'   => $run->issue_key,
+            'action' => 'agent.parse_retry',
+            'run_id' => $run->id,
+            'issue_key' => $run->issue_key,
             'task_run_id' => $task->id,
-            'task_id'     => $task->task_id,
-            'role'        => $task->role,
-            'attempt'     => $retries,
-            'max'         => $max,
-            'message'     => $parseError->getMessage(),
+            'task_id' => $task->task_id,
+            'role' => $task->role,
+            'attempt' => $retries,
+            'max' => $max,
+            'message' => $parseError->getMessage(),
         ]);
 
         self::dispatch($task->id);
@@ -632,6 +659,7 @@ final class RunAgentTask implements ShouldQueue
     ): void {
         if ($waitOnTaskId === $task->task_id) {
             $this->failWaitWithReason($task, $output, "Cannot wait on self ({$waitOnTaskId}).");
+
             return;
         }
 
@@ -644,26 +672,28 @@ final class RunAgentTask implements ShouldQueue
                 $output,
                 "wait_on_task_id '{$waitOnTaskId}' is not a sibling in this run.",
             );
+
             return;
         }
 
         if ($target->status === TaskRun::STATUS_COMPLETED) {
             $task->update([
-                'status'          => TaskRun::STATUS_PENDING,
+                'status' => TaskRun::STATUS_PENDING,
                 'wait_on_task_id' => null,
-                'output'          => $output,
-                'started_at'      => null,
+                'output' => $output,
+                'started_at' => null,
             ]);
 
             AiTeamLog::info('[ai-team] wait target already completed, re-dispatching', [
-                'action'      => 'awaiter.short_circuit',
-                'run_id'      => $run->id,
+                'action' => 'awaiter.short_circuit',
+                'run_id' => $run->id,
                 'task_run_id' => $task->id,
-                'task_id'     => $task->task_id,
-                'wait_on'     => $waitOnTaskId,
+                'task_id' => $task->task_id,
+                'wait_on' => $waitOnTaskId,
             ]);
 
             self::dispatch($task->id);
+
             return;
         }
 
@@ -673,51 +703,52 @@ final class RunAgentTask implements ShouldQueue
                 $output,
                 "Cannot proceed: sibling '{$waitOnTaskId}' has already FAILED.",
             );
+
             return;
         }
 
         $task->update([
-            'status'          => TaskRun::STATUS_AWAITING_SIBLING,
+            'status' => TaskRun::STATUS_AWAITING_SIBLING,
             'wait_on_task_id' => $waitOnTaskId,
-            'output'          => $output,
-            'cli_pid'         => null,
-            'finished_at'     => null,
+            'output' => $output,
+            'cli_pid' => null,
+            'finished_at' => null,
         ]);
 
         AgentMessage::create([
-            'run_id'      => $run->id,
+            'run_id' => $run->id,
             'task_run_id' => $task->id,
-            'author'      => 'system',
-            'body'        => "{$task->role} paused, waiting on sibling {$waitOnTaskId}.\n\n{$reason}",
+            'author' => 'system',
+            'body' => "{$task->role} paused, waiting on sibling {$waitOnTaskId}.\n\n{$reason}",
         ]);
 
         AiTeamLog::info('[ai-team] task paused, awaiting sibling', [
-            'action'      => 'awaiter.paused',
-            'run_id'      => $run->id,
+            'action' => 'awaiter.paused',
+            'run_id' => $run->id,
             'task_run_id' => $task->id,
-            'task_id'     => $task->task_id,
-            'role'        => $task->role,
-            'wait_on'     => $waitOnTaskId,
-            'reason'      => mb_substr($reason, 0, 500),
+            'task_id' => $task->task_id,
+            'role' => $task->role,
+            'wait_on' => $waitOnTaskId,
+            'reason' => mb_substr($reason, 0, 500),
         ]);
     }
 
     private function failWaitWithReason(TaskRun $task, string $rawOutput, string $reason): void
     {
         $task->update([
-            'status'      => TaskRun::STATUS_FAILED,
-            'output'      => $rawOutput . "\n\n[wait rejected] " . $reason,
-            'cli_pid'     => null,
+            'status' => TaskRun::STATUS_FAILED,
+            'output' => $rawOutput."\n\n[wait rejected] ".$reason,
+            'cli_pid' => null,
             'finished_at' => now(),
         ]);
 
         AiTeamLog::warning('[ai-team] wait rejected', [
-            'action'      => 'awaiter.rejected',
-            'run_id'      => $task->run_id,
+            'action' => 'awaiter.rejected',
+            'run_id' => $task->run_id,
             'task_run_id' => $task->id,
-            'task_id'     => $task->task_id,
-            'role'        => $task->role,
-            'reason'      => $reason,
+            'task_id' => $task->task_id,
+            'role' => $task->role,
+            'reason' => $reason,
         ]);
     }
 
@@ -730,38 +761,44 @@ final class RunAgentTask implements ShouldQueue
     private function returnToDelegator(TaskRun $delegate, Run $run, TrackerRegistry $trackers): void
     {
         $delegator = $delegate->delegatedFrom;
-        if ($delegator === null) return;
+        if ($delegator === null) {
+            return;
+        }
 
         $delegatorRole = Role::tryFrom($delegator->role);
-        if ($delegatorRole === null) return;
+        if ($delegatorRole === null) {
+            return;
+        }
 
         $project = $run->project;
-        if ($project === null) return;
+        if ($project === null) {
+            return;
+        }
 
         $tracker = $trackers->for($project);
 
         AgentMessage::create([
-            'run_id'      => $run->id,
+            'run_id' => $run->id,
             'task_run_id' => $delegator->id,
-            'author'      => 'system',
-            'body'        => "Delegate {$delegate->role} finished — handing back to {$delegator->role}.",
+            'author' => 'system',
+            'body' => "Delegate {$delegate->role} finished — handing back to {$delegator->role}.",
         ]);
 
         try {
             $tracker->assign($run->issue_key, $delegatorRole, Role::from($delegate->role));
             AiTeamLog::info('[ai-team] delegate returning ticket to delegator', [
-                'action'    => 'delegate.returned',
-                'run_id'    => $run->id,
+                'action' => 'delegate.returned',
+                'run_id' => $run->id,
                 'issue_key' => $run->issue_key,
-                'role'      => $delegator->role,
-                'from'      => $delegate->role,
+                'role' => $delegator->role,
+                'from' => $delegate->role,
             ]);
         } catch (Throwable $e) {
             AiTeamLog::warning("[ai-team] failed to return {$run->issue_key} to delegator: {$e->getMessage()}", [
-                'action'    => 'task.assign.failed',
-                'run_id'    => $run->id,
+                'action' => 'task.assign.failed',
+                'run_id' => $run->id,
                 'issue_key' => $run->issue_key,
-                'role'      => $delegator->role,
+                'role' => $delegator->role,
                 'exception' => $e::class,
             ]);
         }
@@ -773,7 +810,8 @@ final class RunAgentTask implements ShouldQueue
         if ($max <= 0 || strlen($output) <= $max) {
             return $output;
         }
-        return substr($output, 0, $max) . "\n…[truncated " . (strlen($output) - $max) . ' bytes]';
+
+        return substr($output, 0, $max)."\n…[truncated ".(strlen($output) - $max).' bytes]';
     }
 
     private function reconstructTaskItem(Run $run): TaskItem

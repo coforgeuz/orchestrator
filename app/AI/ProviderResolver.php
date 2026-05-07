@@ -9,6 +9,7 @@ use App\AI\Contracts\ProviderRegistry;
 use App\Models\AiDriver;
 use Prism\Prism\Enums\Provider as PrismProvider;
 use RuntimeException;
+use Symfony\Component\Process\ExecutableFinder;
 
 /**
  * Resolves a driver name to a concrete LlmDriver. Driver definitions
@@ -93,12 +94,62 @@ final class ProviderResolver implements ProviderRegistry
             $binary = $this->findExecutable($name) ?? $binary ?: $name;
         }
 
+        $args = array_values(array_map('strval', (array) ($row->args ?? [])));
+        $args = $this->forceClaudeStreamJson($binary, $args);
+
         return new CliLlmDriver(
             driverName: $row->name,
             binary: $binary,
-            args: array_values((array) ($row->args ?? [])),
+            args: $args,
             timeout: (int) ($row->timeout ?: 600),
         );
+    }
+
+    /**
+     * Stream-json + verbose is mandatory for claude — the live panel and
+     * the orchestrator both depend on the structured event stream. The
+     * admin form normalises args on save, but a pre-existing DB row may
+     * still hold the old arg list, so we force the required flags here
+     * (deduping any duplicates the user typed) every time the driver is
+     * constructed. Non-claude binaries are left alone.
+     */
+    private function forceClaudeStreamJson(string $binary, array $args): array
+    {
+        $base = strtolower(basename($binary));
+        if (! str_contains($base, 'claude')) {
+            return $args;
+        }
+
+        $cleaned = [];
+        $count = count($args);
+        for ($i = 0; $i < $count; $i++) {
+            $a = $args[$i];
+            if ($a === '--dangerously-skip-permissions') {
+                continue;
+            }
+            if ($a === '-p' || $a === '--print') {
+                continue;
+            }
+            if ($a === '--verbose') {
+                continue;
+            }
+            if ($a === '--output-format=stream-json') {
+                continue;
+            }
+            if ($a === '--output-format' && $i + 1 < $count && $args[$i + 1] === 'stream-json') {
+                $i++;
+
+                continue;
+            }
+            $cleaned[] = $a;
+        }
+
+        return array_values(array_merge($cleaned, [
+            '--dangerously-skip-permissions',
+            '-p',
+            '--output-format', 'stream-json',
+            '--verbose',
+        ]));
     }
 
     private function isAbsoluteExecutable(string $path): bool
@@ -110,15 +161,15 @@ final class ProviderResolver implements ProviderRegistry
     {
         $home = (string) (getenv('HOME') ?: ($_SERVER['HOME'] ?? ''));
         $extraDirs = array_filter([
-            $home !== '' ? $home . '/.local/bin' : null,
-            $home !== '' ? $home . '/.local/share/claude/versions' : null,
-            $home !== '' ? $home . '/.claude/local' : null,
+            $home !== '' ? $home.'/.local/bin' : null,
+            $home !== '' ? $home.'/.local/share/claude/versions' : null,
+            $home !== '' ? $home.'/.claude/local' : null,
             '/usr/local/bin',
             '/opt/homebrew/bin',
             '/usr/bin',
         ]);
 
-        $found = (new \Symfony\Component\Process\ExecutableFinder())->find($name, null, $extraDirs);
+        $found = (new ExecutableFinder)->find($name, null, $extraDirs);
 
         return $found ?: null;
     }

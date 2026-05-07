@@ -316,7 +316,19 @@
         function updateTasks(tasks) {
             const body = document.getElementById('subtasks-body');
             if (!body) return;
-            body.innerHTML = tasks.map(t => `
+            body.innerHTML = tasks.map(t => {
+                const logsLink = t.logs_url
+                    ? `<a class="btn sm ghost" href="${escapeHtml(t.logs_url)}">Logs</a>`
+                    : '';
+                const liveBtn = t.live_output_url
+                    ? `<button type="button"
+                                class="btn sm ghost live-output-toggle"
+                                data-task-run-id="${escapeHtml(String(t.id || ''))}"
+                                data-task-id="${escapeHtml(t.task_id || '')}"
+                                data-role="${escapeHtml(t.role || '')}"
+                                data-url="${escapeHtml(t.live_output_url)}">Live</button>`
+                    : '';
+                return `
                 <tr>
                     <td class="mono">${escapeHtml(t.task_id || '')}</td>
                     <td><span class="tag tag-status">${escapeHtml(t.role || '')}</span></td>
@@ -324,9 +336,15 @@
                     <td><span class="tag tag-status ${escapeHtml((t.status || '').replace(/_/g, '-'))}">${escapeHtml(t.status || '')}</span></td>
                     <td><span data-ts="${escapeHtml(t.started_at || '')}" data-empty="—">—</span></td>
                     <td><span data-ts="${escapeHtml(t.finished_at || '')}" data-empty="—">—</span></td>
-                    <td class="actions"></td>
+                    <td class="actions">${logsLink} ${liveBtn}</td>
                 </tr>
-            `).join('');
+            `;
+            }).join('');
+
+            // updateTasks rewrites the row, so the inline-script click
+            // handlers attached on DOMContentLoaded no longer reach the
+            // new Live buttons. Tell the show-page script to (re)bind.
+            document.dispatchEvent(new CustomEvent('subtasks:rerendered'));
         }
 
         // initialise sinceId from existing rendered rows if not provided

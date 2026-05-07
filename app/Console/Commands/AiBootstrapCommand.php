@@ -18,6 +18,7 @@ use App\Support\Settings;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
 
 #[Signature('ai:bootstrap {--force : Overwrite existing rows}')]
 #[Description('One-time import of existing .env + .claude/skills/* into the ai-team DB.')]
@@ -33,6 +34,7 @@ final class AiBootstrapCommand extends Command
 
         $this->components->info('ai-team bootstrap complete.');
         $this->components->info('You can now remove ai-team-specific keys from .env and the .claude/skills/<role> folders.');
+
         return self::SUCCESS;
     }
 
@@ -73,7 +75,12 @@ final class AiBootstrapCommand extends Command
             [
                 'name' => 'claude-cli', 'transport' => 'cli',
                 'binary' => env('CLAUDE_BINARY', 'claude'),
-                'args' => ['--dangerously-skip-permissions', '-p'],
+                // stream-json + verbose makes claude emit one JSON event
+                // per line (system / assistant text / tool_use / tool_result
+                // / result). The CLI driver parses these so the live panel
+                // shows clean text and the orchestrator gets the canonical
+                // assistant response from the final `result` event.
+                'args' => ['--dangerously-skip-permissions', '-p', '--output-format', 'stream-json', '--verbose'],
                 'timeout' => (int) env('CLAUDE_CLI_TIMEOUT', 600),
             ],
             [
@@ -97,12 +104,14 @@ final class AiBootstrapCommand extends Command
             $row['enabled'] = true;
 
             $existing = AiDriver::where('name', $row['name'])->first();
-            if ($existing && ! $this->option('force')) continue;
+            if ($existing && ! $this->option('force')) {
+                continue;
+            }
 
             AiDriver::updateOrCreate(['name' => $row['name']], $row);
         }
 
-        $this->components->info('Seeded ai_drivers (default = ' . $defaultName . ').');
+        $this->components->info('Seeded ai_drivers (default = '.$defaultName.').');
     }
 
     private function seedTracker(): TrackerConfig
@@ -111,6 +120,7 @@ final class AiBootstrapCommand extends Command
         $existing = TrackerConfig::where('name', $name)->first();
         if ($existing && ! $this->option('force')) {
             $this->components->info("Tracker config '{$name}' already exists, skipping.");
+
             return $existing;
         }
 
@@ -121,7 +131,7 @@ final class AiBootstrapCommand extends Command
             'api_token' => (string) env('JIRA_API_TOKEN', ''),
             'account_id' => (string) env('JIRA_ACCOUNT_ID', ''),
             'options' => [
-                'fields' => ['summary','description','status','priority','issuetype','assignee','comment','statuscategorychangedate','updated'],
+                'fields' => ['summary', 'description', 'status', 'priority', 'issuetype', 'assignee', 'comment', 'statuscategorychangedate', 'updated'],
                 'jql_template' => (string) env('JIRA_JQL', 'project = {project} AND status = "To Do" AND assignee = currentUser() ORDER BY priority DESC, created ASC'),
                 'max_results' => (int) env('JIRA_MAX_RESULTS', 50),
                 'timeout' => (int) env('JIRA_HTTP_TIMEOUT', 60),
@@ -131,6 +141,7 @@ final class AiBootstrapCommand extends Command
         ]);
 
         $this->components->info("Seeded tracker_config '{$name}'.");
+
         return $tracker;
     }
 
@@ -139,6 +150,7 @@ final class AiBootstrapCommand extends Command
         $key = (string) env('JIRA_PROJECT_KEY', '');
         if ($key === '') {
             $this->components->warn('JIRA_PROJECT_KEY is empty, skipping project creation.');
+
             return Project::firstOrCreate(['name' => 'default'], [
                 'tracker_config_id' => $tracker->id,
                 'tracker_project_key' => 'PLACEHOLDER',
@@ -166,6 +178,7 @@ final class AiBootstrapCommand extends Command
         }
 
         $this->components->info("Seeded project '{$name}' (Jira key {$key}).");
+
         return $project;
     }
 
@@ -176,16 +189,17 @@ final class AiBootstrapCommand extends Command
 
         $roleEnvs = [
             Role::ProjectManager->value => ['skill' => 'project-manager',         'class' => ProjectManagerAgent::class,        'envPrefix' => 'PM',       'driverEnv' => 'AGENT_PM_DRIVER'],
-            Role::Backend->value        => ['skill' => 'backend-engineer',        'class' => null,                              'envPrefix' => 'BACKEND',  'driverEnv' => 'AGENT_BACKEND_DRIVER'],
-            Role::Frontend->value       => ['skill' => 'frontend-engineer',       'class' => null,                              'envPrefix' => 'FRONTEND', 'driverEnv' => 'AGENT_FRONTEND_DRIVER'],
-            Role::Qa->value             => ['skill' => 'qa-engineer',             'class' => null,                              'envPrefix' => 'QA',       'driverEnv' => 'AGENT_QA_DRIVER'],
-            Role::Security->value       => ['skill' => 'cyber-security-engineer', 'class' => CyberSecurityEngineerAgent::class, 'envPrefix' => 'SECURITY', 'driverEnv' => 'AGENT_SECURITY_DRIVER'],
+            Role::Backend->value => ['skill' => 'backend-engineer',        'class' => null,                              'envPrefix' => 'BACKEND',  'driverEnv' => 'AGENT_BACKEND_DRIVER'],
+            Role::Frontend->value => ['skill' => 'frontend-engineer',       'class' => null,                              'envPrefix' => 'FRONTEND', 'driverEnv' => 'AGENT_FRONTEND_DRIVER'],
+            Role::Qa->value => ['skill' => 'qa-engineer',             'class' => null,                              'envPrefix' => 'QA',       'driverEnv' => 'AGENT_QA_DRIVER'],
+            Role::Security->value => ['skill' => 'cyber-security-engineer', 'class' => CyberSecurityEngineerAgent::class, 'envPrefix' => 'SECURITY', 'driverEnv' => 'AGENT_SECURITY_DRIVER'],
         ];
 
         foreach ($roleEnvs as $role => $info) {
             $skillBody = $this->loadSkill($info['skill']);
             if ($skillBody === null) {
                 $this->components->warn("Skill file for {$role} missing — skipping agent.");
+
                 continue;
             }
 
@@ -206,7 +220,7 @@ final class AiBootstrapCommand extends Command
             // Attach the agent to every existing path on this project.
             $now = now();
             foreach ($project->paths as $path) {
-                \Illuminate\Support\Facades\DB::table('agent_project_path')->updateOrInsert(
+                DB::table('agent_project_path')->updateOrInsert(
                     ['agent_id' => $agent->id, 'project_path_id' => $path->id],
                     ['project_id' => $project->id, 'updated_at' => $now, 'created_at' => $now],
                 );
@@ -230,13 +244,14 @@ final class AiBootstrapCommand extends Command
     private function loadSkill(string $name): ?string
     {
         $role = match ($name) {
-            'project-manager'         => \App\Agents\Role::ProjectManager,
-            'backend-engineer'        => \App\Agents\Role::Backend,
-            'frontend-engineer'       => \App\Agents\Role::Frontend,
-            'qa-engineer'             => \App\Agents\Role::Qa,
-            'cyber-security-engineer' => \App\Agents\Role::Security,
-            default                   => null,
+            'project-manager' => Role::ProjectManager,
+            'backend-engineer' => Role::Backend,
+            'frontend-engineer' => Role::Frontend,
+            'qa-engineer' => Role::Qa,
+            'cyber-security-engineer' => Role::Security,
+            default => null,
         };
+
         return $role !== null ? DefaultSkills::loadFor($role) : null;
     }
 }

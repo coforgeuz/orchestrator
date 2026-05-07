@@ -313,32 +313,39 @@
             }
         }
 
-        document.querySelectorAll('.live-output-toggle').forEach(btn => {
-            btn.addEventListener('click', () => {
-                const url = btn.getAttribute('data-url');
-                const taskRunId = btn.getAttribute('data-task-run-id');
-                const taskId = btn.getAttribute('data-task-id') || '';
-                const role = btn.getAttribute('data-role') || '';
+        function bindLiveToggles() {
+            document.querySelectorAll('.live-output-toggle').forEach(btn => {
+                if (btn.dataset.bound === '1') return;
+                btn.dataset.bound = '1';
+                btn.addEventListener('click', () => {
+                    const url = btn.getAttribute('data-url');
+                    const taskRunId = btn.getAttribute('data-task-run-id');
+                    const taskId = btn.getAttribute('data-task-id') || '';
+                    const role = btn.getAttribute('data-role') || '';
 
-                if (activeTaskRunId === taskRunId && panel.style.display !== 'none') {
-                    close();
-                    return;
-                }
+                    if (activeTaskRunId === taskRunId && panel.style.display !== 'none') {
+                        close();
+                        return;
+                    }
 
-                stop();
-                activeUrl = url;
-                activeTaskRunId = taskRunId;
-                if (targetEl) targetEl.textContent = taskId + (role ? ' (' + role + ')' : '');
-                preEl.textContent = '';
-                if (emptyEl) {
-                    emptyEl.style.display = '';
-                    emptyEl.textContent = 'Waiting for output…';
-                }
-                applyState(false);
-                panel.style.display = '';
-                tick();
+                    stop();
+                    activeUrl = url;
+                    activeTaskRunId = taskRunId;
+                    if (targetEl) targetEl.textContent = taskId + (role ? ' (' + role + ')' : '');
+                    preEl.textContent = '';
+                    if (emptyEl) {
+                        emptyEl.style.display = '';
+                        emptyEl.textContent = 'Waiting for output…';
+                    }
+                    applyState(false);
+                    panel.style.display = '';
+                    tick();
+                });
             });
-        });
+        }
+
+        bindLiveToggles();
+        document.addEventListener('subtasks:rerendered', bindLiveToggles);
 
         if (closeBtn) closeBtn.addEventListener('click', close);
     })();
