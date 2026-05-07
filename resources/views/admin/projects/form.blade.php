@@ -147,21 +147,17 @@
     <div class="card-head">
         <h2 style="margin:0;">Agents</h2>
         <div>
-            @if ($project->paths->isNotEmpty())
-                <form method="POST" action="{{ route('admin.projects.agents.seed-defaults', $project) }}" style="display:inline;"
-                      onsubmit="return confirm('Seed default agents (one per role) and attach them to all paths in this project?');">
-                    @csrf
-                    <button type="submit" class="btn">Seed default agents</button>
-                </form>
-            @endif
-            @if ($project->paths->isNotEmpty())
-                <button type="button" class="btn primary" onclick="document.getElementById('agent-create-form').style.display='block'; this.style.display='none';">+ New agent</button>
-            @endif
+            <form method="POST" action="{{ route('admin.projects.agents.seed-defaults', $project) }}" style="display:inline;"
+                  onsubmit="return confirm('Seed default agents (one per role) and attach them to all paths in this project?');">
+                @csrf
+                <button type="submit" class="btn">Seed default agents</button>
+            </form>
+            <button type="button" class="btn primary" onclick="document.getElementById('agent-create-form').style.display='block'; this.style.display='none';">+ New agent</button>
         </div>
     </div>
 
     @if ($project->paths->isEmpty())
-        <p style="color:#6b7280;">Add a working directory above before creating or attaching agents.</p>
+        <p style="color:#6b7280;">No working directories yet — agents created here will be attached to the project but won't have a cwd. That's fine for delegation-only roles like PM; workers (backend/frontend/qa) need a path before they can do anything.</p>
     @endif
 
     @foreach ($agents as $agent)
@@ -244,12 +240,16 @@
                 <div class="row">
                     <div class="field full">
                         <label>Working directories (paths within this project)</label>
-                        <select name="project_path_ids[]" multiple size="{{ min(6, max(3, $project->paths->count())) }}" required>
-                            @foreach ($project->paths as $p)
-                                <option value="{{ $p->id }}" @selected(in_array($p->id, $attachedIds, true))>{{ $p->label ?: $p->path }} — <code>{{ $p->path }}</code></option>
-                            @endforeach
-                        </select>
-                        <div class="help">Agent runs only on the selected paths. Hold ⌘ / Ctrl to multi-select.</div>
+                        @if ($project->paths->isNotEmpty())
+                            <select name="project_path_ids[]" multiple size="{{ min(6, max(3, $project->paths->count())) }}">
+                                @foreach ($project->paths as $p)
+                                    <option value="{{ $p->id }}" @selected(in_array($p->id, $attachedIds, true))>{{ $p->label ?: $p->path }} — <code>{{ $p->path }}</code></option>
+                                @endforeach
+                            </select>
+                            <div class="help">Agent runs only on the selected paths. Hold ⌘ / Ctrl to multi-select. Leave empty for delegation-only roles (e.g. PM) that don't need a cwd.</div>
+                        @else
+                            <p class="help" style="margin:0;">No working directories on this project — saving without paths is fine for delegation-only roles like PM.</p>
+                        @endif
                     </div>
                 </div>
 
@@ -345,12 +345,12 @@
         </details>
     @endforeach
 
-    @if ($agents->isEmpty() && $project->paths->isNotEmpty())
+    @if ($agents->isEmpty())
         <p style="color:#6b7280;">No agents on this project yet — click <em>Seed default agents</em> or <em>+ New agent</em>.</p>
     @endif
 
     {{-- Attach existing agent --}}
-    @if ($availableAgents->isNotEmpty() && $project->paths->isNotEmpty())
+    @if ($availableAgents->isNotEmpty())
         <details style="border:1px dashed #e5e7eb; border-radius:6px; margin-top:14px; padding:10px 14px;">
             <summary style="cursor:pointer;">Attach an existing agent</summary>
             <form method="POST" action="{{ route('admin.projects.agents.attach', $project) }}" style="margin-top:10px;">
@@ -367,11 +367,16 @@
                     </div>
                     <div class="field">
                         <label>Working directories</label>
-                        <select name="project_path_ids[]" multiple size="{{ min(6, max(3, $project->paths->count())) }}" required>
-                            @foreach ($project->paths as $p)
-                                <option value="{{ $p->id }}">{{ $p->label ?: $p->path }} — <code>{{ $p->path }}</code></option>
-                            @endforeach
-                        </select>
+                        @if ($project->paths->isNotEmpty())
+                            <select name="project_path_ids[]" multiple size="{{ min(6, max(3, $project->paths->count())) }}">
+                                @foreach ($project->paths as $p)
+                                    <option value="{{ $p->id }}">{{ $p->label ?: $p->path }} — <code>{{ $p->path }}</code></option>
+                                @endforeach
+                            </select>
+                            <div class="help">Optional. Leave empty for PM / delegation-only roles.</div>
+                        @else
+                            <p class="help" style="margin:0;">No paths on this project yet — agent will be attached without a cwd.</p>
+                        @endif
                     </div>
                     <div class="field" style="flex:0 0 auto; align-self:flex-end;">
                         <button class="btn primary">Attach</button>
@@ -382,9 +387,8 @@
     @endif
 
     {{-- Create new agent (inline) --}}
-    @if ($project->paths->isNotEmpty())
-        <form id="agent-create-form" method="POST" action="{{ route('admin.projects.agents.store', $project) }}"
-              style="display:none; border:1px dashed #e5e7eb; border-radius:6px; margin-top:14px; padding:14px;">
+    <form id="agent-create-form" method="POST" action="{{ route('admin.projects.agents.store', $project) }}"
+          style="display:none; border:1px dashed #e5e7eb; border-radius:6px; margin-top:14px; padding:14px;">
             @csrf
             <h3 style="margin:0 0 10px;">New agent</h3>
             <div class="row">
@@ -440,11 +444,16 @@
             <div class="row">
                 <div class="field full">
                     <label>Working directories (paths within this project)</label>
-                    <select name="project_path_ids[]" multiple size="{{ min(6, max(3, $project->paths->count())) }}" required>
-                        @foreach ($project->paths as $p)
-                            <option value="{{ $p->id }}" @if ($p->is_default) selected @endif>{{ $p->label ?: $p->path }} — <code>{{ $p->path }}</code></option>
-                        @endforeach
-                    </select>
+                    @if ($project->paths->isNotEmpty())
+                        <select name="project_path_ids[]" multiple size="{{ min(6, max(3, $project->paths->count())) }}">
+                            @foreach ($project->paths as $p)
+                                <option value="{{ $p->id }}" @if ($p->is_default) selected @endif>{{ $p->label ?: $p->path }} — <code>{{ $p->path }}</code></option>
+                            @endforeach
+                        </select>
+                        <div class="help">Optional. Leave empty for delegation-only roles (e.g. PM).</div>
+                    @else
+                        <p class="help" style="margin:0;">No paths on this project — agent will be created without a cwd.</p>
+                    @endif
                 </div>
             </div>
 
@@ -457,7 +466,6 @@
                 </div>
             </div>
         </form>
-    @endif
 </div>
 
 <script>

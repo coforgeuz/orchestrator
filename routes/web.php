@@ -26,6 +26,7 @@ Route::middleware('auth')->prefix('admin')->name('admin.')->group(function (): v
     Route::get('runs', [RunController::class, 'index'])->name('runs.index');
     Route::get('runs/{run}', [RunController::class, 'show'])->name('runs.show');
     Route::get('runs/{run}/logs.json', [RunController::class, 'logsStream'])->name('runs.logs.json');
+    Route::post('runs/{run}/stop', [RunController::class, 'stop'])->name('runs.stop');
 
     Route::get('logs', [LogController::class, 'index'])->name('logs.index');
     Route::get('logs.json', [LogController::class, 'stream'])->name('logs.json');

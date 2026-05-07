@@ -60,26 +60,37 @@ final class FinalizeRun implements ShouldQueue
 
         $prUrl = null;
         try {
-            $prUrl = $git->openPullRequest(
-                workingDir: $run->working_dir,
-                issueKey: $run->issue_key,
-                title: "{$run->issue_key}: " . $this->primaryTitle($run),
-                body: $summary,
-            );
-            if ($prUrl !== null) {
-                AiTeamLog::info("[ai-team] pull request opened for {$run->issue_key}", [
-                    'action'    => 'pr.opened',
-                    'run_id'    => $run->id,
-                    'issue_key' => $run->issue_key,
-                    'role'      => Role::ProjectManager->value,
-                    'pr_url'    => $prUrl,
-                ]);
-            } else {
-                AiTeamLog::info("[ai-team] no changes to open PR for {$run->issue_key}", [
+            if ((string) $run->working_dir === '') {
+                // PM-only / delegation runs may have no cwd — nothing on disk
+                // to ship, so skip the PR step entirely.
+                AiTeamLog::info("[ai-team] no working dir on run {$run->issue_key} — skipping PR open", [
                     'action'    => 'pr.skipped',
                     'run_id'    => $run->id,
                     'issue_key' => $run->issue_key,
+                    'reason'    => 'no_working_dir',
                 ]);
+            } else {
+                $prUrl = $git->openPullRequest(
+                    workingDir: $run->working_dir,
+                    issueKey: $run->issue_key,
+                    title: "{$run->issue_key}: " . $this->primaryTitle($run),
+                    body: $summary,
+                );
+                if ($prUrl !== null) {
+                    AiTeamLog::info("[ai-team] pull request opened for {$run->issue_key}", [
+                        'action'    => 'pr.opened',
+                        'run_id'    => $run->id,
+                        'issue_key' => $run->issue_key,
+                        'role'      => Role::ProjectManager->value,
+                        'pr_url'    => $prUrl,
+                    ]);
+                } else {
+                    AiTeamLog::info("[ai-team] no changes to open PR for {$run->issue_key}", [
+                        'action'    => 'pr.skipped',
+                        'run_id'    => $run->id,
+                        'issue_key' => $run->issue_key,
+                    ]);
+                }
             }
         } catch (Throwable $e) {
             AiTeamLog::warning("[ai-team] failed to open PR for {$run->issue_key}: {$e->getMessage()}", [

@@ -14,13 +14,53 @@
                 @if ($run->pr_url)
                     <a class="btn sm" href="{{ $run->pr_url }}" target="_blank">View PR</a>
                 @endif
+                @if (in_array($run->status, [\App\Models\Run::STATUS_PENDING, \App\Models\Run::STATUS_RUNNING, \App\Models\Run::STATUS_PAUSED], true))
+                    <form method="POST" action="{{ route('admin.runs.stop', $run) }}"
+                          onsubmit="return confirm('Stop run {{ $run->issue_key }} and SIGTERM any in-flight CLI processes?');"
+                          style="display:inline;">
+                        @csrf
+                        <button type="submit" class="btn sm danger">Stop run</button>
+                    </form>
+                @endif
             </div>
         </div>
 
         <table>
             <tbody>
                 <tr><th style="width:200px;">Project</th><td>{{ $run->project?->name ?? '—' }}</td></tr>
-                <tr><th>Working dir</th><td class="mono">{{ $run->working_dir }}</td></tr>
+                <tr>
+                    <th>Working dirs</th>
+                    <td>
+                        @if (empty($workingDirs))
+                            <span class="muted">— (delegation-only run)</span>
+                        @else
+                            <div style="display:flex; flex-direction:column; gap:6px;">
+                                @foreach ($workingDirs as $role => $entries)
+                                    <div>
+                                        <span class="tag">{{ $role }}</span>
+                                        @if (count($entries) === 1)
+                                            <code class="mono">{{ $entries[0]['path'] }}</code>
+                                            @if (! empty($entries[0]['label']))
+                                                <span class="muted">— {{ $entries[0]['label'] }}</span>
+                                            @endif
+                                        @else
+                                            <ul style="margin:4px 0 0; padding-left:16px;">
+                                                @foreach ($entries as $entry)
+                                                    <li>
+                                                        <code class="mono">{{ $entry['path'] }}</code>
+                                                        @if (! empty($entry['label']))
+                                                            <span class="muted">— {{ $entry['label'] }}</span>
+                                                        @endif
+                                                    </li>
+                                                @endforeach
+                                            </ul>
+                                        @endif
+                                    </div>
+                                @endforeach
+                            </div>
+                        @endif
+                    </td>
+                </tr>
                 <tr><th>Created</th><td>{{ $run->created_at?->toDateTimeString() }} <span class="muted">(<span data-ts="{{ $run->created_at?->toIso8601String() }}">{{ $run->created_at?->diffForHumans() }}</span>)</span></td></tr>
                 <tr><th>Updated</th><td><span id="run-updated-rel" data-ts="{{ $run->updated_at?->toIso8601String() }}" data-empty="—">{{ $run->updated_at?->diffForHumans() ?? '—' }}</span></td></tr>
                 @if ($run->summary)

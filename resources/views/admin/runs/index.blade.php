@@ -60,6 +60,14 @@
                             <td>{{ $run->created_at?->diffForHumans() }}</td>
                             <td class="actions">
                                 <a class="btn sm" href="{{ route('admin.runs.show', $run) }}">Open</a>
+                                @if (in_array($run->status, [\App\Models\Run::STATUS_PENDING, \App\Models\Run::STATUS_RUNNING, \App\Models\Run::STATUS_PAUSED], true))
+                                    <form method="POST" action="{{ route('admin.runs.stop', $run) }}"
+                                          onsubmit="return confirm('Stop run {{ $run->issue_key }}?');"
+                                          style="display:inline;">
+                                        @csrf
+                                        <button type="submit" class="btn sm danger">Stop</button>
+                                    </form>
+                                @endif
                             </td>
                         </tr>
                     @endforeach

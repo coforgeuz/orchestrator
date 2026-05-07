@@ -43,7 +43,8 @@ final class Orchestrator implements TaskOrchestrator
 
         // Working dir is the assignee agent's chosen path within this project
         // when an assignee agent matched; otherwise the PM agent's path (PM
-        // flow); otherwise the project default (legacy fallback).
+        // flow); otherwise the project default (legacy fallback). May be null
+        // when the agent is path-less (e.g. delegation-only PM).
         $workingDir = $assigneeAgent !== null
             ? $this->projects->resolveForAgent($project, $assigneeAgent)
             : $this->resolvePmWorkingDir($project);
@@ -156,20 +157,32 @@ final class Orchestrator implements TaskOrchestrator
         return null;
     }
 
-    private function resolvePmWorkingDir(Project $project): string
+    private function resolvePmWorkingDir(Project $project): ?string
     {
         try {
             $pmModel = $this->agents->resolveModel($project, Role::ProjectManager);
-            return $this->projects->resolveForAgent($project, $pmModel);
+            $resolved = $this->projects->resolveForAgent($project, $pmModel);
+            if ($resolved !== null) {
+                return $resolved;
+            }
         } catch (Throwable) {
-            // No PM attached on this project — fall back to the project's default path.
+            // fall through to project-default fallback
+        }
+
+        // PM has no path attachment (or no PM on the project): use the
+        // project's default path so the Run still has a cwd for the
+        // eventual PR step. Returns null only if the project itself has
+        // no paths at all.
+        try {
             return $this->projects->resolve($project);
+        } catch (Throwable) {
+            return null;
         }
     }
 
     // ---- Single-role (worker-assigned) flow ------------------------------
 
-    private function startSingleRoleRun(TaskItem $task, Project $project, Role $role, string $workingDir): Run
+    private function startSingleRoleRun(TaskItem $task, Project $project, Role $role, ?string $workingDir): Run
     {
         $tracker = $this->trackers->for($project);
         $inProgress = Settings::string('status_in_progress', 'In Progress');
@@ -215,7 +228,7 @@ final class Orchestrator implements TaskOrchestrator
         return $run->refresh();
     }
 
-    private function handleWorkerOnActiveRun(Run $run, Role $assignee, TaskItem $task, Project $project, string $workingDir): Run
+    private function handleWorkerOnActiveRun(Run $run, Role $assignee, TaskItem $task, Project $project, ?string $workingDir): Run
     {
         $this->refreshRunPayload($run, $task, $project, $workingDir);
 
@@ -404,7 +417,7 @@ final class Orchestrator implements TaskOrchestrator
 
     // ---- PM-plan flow (legacy, used when assignee is service/PM) ---------
 
-    private function startPmRun(TaskItem $task, bool $returned, Project $project, string $workingDir, $sinceComments): Run
+    private function startPmRun(TaskItem $task, bool $returned, Project $project, ?string $workingDir, $sinceComments): Run
     {
         $tracker = $this->trackers->for($project);
         $inProgress = Settings::string('status_in_progress', 'In Progress');
@@ -441,7 +454,7 @@ final class Orchestrator implements TaskOrchestrator
         return $this->planAndDispatch($run, $task, $project, $workingDir, $returned, $sinceComments);
     }
 
-    private function resumePmPausedRun(Run $run, TaskItem $task, Project $project, string $workingDir): Run
+    private function resumePmPausedRun(Run $run, TaskItem $task, Project $project, ?string $workingDir): Run
     {
         $this->refreshRunPayload($run, $task, $project, $workingDir);
 
@@ -502,7 +515,7 @@ final class Orchestrator implements TaskOrchestrator
         return $run->refresh();
     }
 
-    private function planAndDispatch(Run $run, TaskItem $task, Project $project, string $workingDir, bool $returned, $sinceComments): Run
+    private function planAndDispatch(Run $run, TaskItem $task, Project $project, ?string $workingDir, bool $returned, $sinceComments): Run
     {
         $pm = $this->agents->make($project, Role::ProjectManager);
         if (! $pm instanceof ProjectManagerAgent) {
@@ -656,7 +669,7 @@ final class Orchestrator implements TaskOrchestrator
 
     // ---- Shared helpers --------------------------------------------------
 
-    private function refreshRunPayload(Run $run, TaskItem $task, Project $project, string $workingDir): void
+    private function refreshRunPayload(Run $run, TaskItem $task, Project $project, ?string $workingDir): void
     {
         $payload = $run->issue_payload ?? [];
         $payload['comments'] = array_map(

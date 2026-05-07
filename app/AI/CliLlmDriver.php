@@ -31,8 +31,12 @@ final class CliLlmDriver implements LlmDriver
         private readonly int $timeout,
     ) {}
 
-    public function generate(string $systemPrompt, string $userPrompt, ?string $workingDirectory = null): string
-    {
+    public function generate(
+        string $systemPrompt,
+        string $userPrompt,
+        ?string $workingDirectory = null,
+        ?\Closure $onProcessStarted = null,
+    ): string {
         $prompt = $systemPrompt === ''
             ? $userPrompt
             : $systemPrompt . "\n\n" . $userPrompt;
@@ -43,7 +47,16 @@ final class CliLlmDriver implements LlmDriver
             timeout: $this->timeout,
         );
 
-        $process->run();
+        $process->start();
+
+        if ($onProcessStarted !== null) {
+            $pid = $process->getPid();
+            if ($pid !== null) {
+                $onProcessStarted($pid);
+            }
+        }
+
+        $process->wait();
 
         if (! $process->isSuccessful()) {
             throw new RuntimeException(sprintf(

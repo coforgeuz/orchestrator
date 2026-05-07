@@ -15,6 +15,7 @@ class Run extends Model
     public const STATUS_COMPLETED = 'completed';
     public const STATUS_FAILED    = 'failed';
     public const STATUS_PAUSED    = 'paused';
+    public const STATUS_STOPPED   = 'stopped';
 
     protected $fillable = [
         'issue_key',
@@ -25,11 +26,13 @@ class Run extends Model
         'plan',
         'summary',
         'pr_url',
+        'stop_requested_at',
     ];
 
     protected $casts = [
-        'issue_payload' => 'array',
-        'plan'          => 'array',
+        'issue_payload'     => 'array',
+        'plan'              => 'array',
+        'stop_requested_at' => 'datetime',
     ];
 
     public function project(): BelongsTo

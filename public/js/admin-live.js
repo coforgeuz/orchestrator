@@ -195,16 +195,25 @@
         }
         empty.style.display = 'none';
         wrap.style.display = '';
-        tbody.innerHTML = runs.map(r => `
+        const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+        tbody.innerHTML = runs.map(r => {
+            const stopForm = r.stoppable && r.stop_url
+                ? `<form method="POST" action="${escapeHtml(r.stop_url)}" onsubmit="return confirm('Stop run ${escapeHtml(r.issue_key || '')}?');" style="display:inline;">
+                       <input type="hidden" name="_token" value="${escapeHtml(csrf)}">
+                       <button type="submit" class="btn sm danger">Stop</button>
+                   </form>`
+                : '';
+            return `
             <tr>
                 <td class="mono">${escapeHtml(r.issue_key || '')}</td>
                 <td>${escapeHtml(r.project || '—')}</td>
                 <td><span class="tag tag-status ${escapeHtml(r.status || '')}">${escapeHtml(r.status || '')}</span></td>
                 <td>${r.pr_url ? `<a href="${escapeHtml(r.pr_url)}" target="_blank">link</a>` : '—'}</td>
                 <td><span data-ts="${escapeHtml(r.created_at || '')}">—</span></td>
-                <td class="actions"><a class="btn sm" href="${escapeHtml(r.show_url)}">Open</a></td>
+                <td class="actions"><a class="btn sm" href="${escapeHtml(r.show_url)}">Open</a> ${stopForm}</td>
             </tr>
-        `).join('');
+        `;
+        }).join('');
     }
 
     // ─── Log streaming (logs index + run-show) ─────────────────────────────

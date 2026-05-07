@@ -29,6 +29,7 @@ class TaskRun extends Model
         'delegation_question',
         'status',
         'output',
+        'cli_pid',
         'started_at',
         'finished_at',
     ];

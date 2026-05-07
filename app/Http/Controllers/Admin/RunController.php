@@ -9,8 +9,12 @@ use App\Http\Controllers\Controller;
 use App\Models\AgentLog;
 use App\Models\Project;
 use App\Models\Run;
+use App\Models\TaskRun;
+use App\Support\AiTeamLog;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 
 final class RunController extends Controller
@@ -27,7 +31,12 @@ final class RunController extends Controller
             ->forAction($request->query('action') ?: null);
 
         if ($taskRunId = (int) $request->query('task_run_id')) {
-            $query->where('task_run_id', $taskRunId);
+            // Keep run-level infrastructure logs visible alongside the
+            // selected subtask's logs, so the narrative (pickup → planning
+            // → assigned) isn't broken when filtering by subtask.
+            $query->where(function ($q) use ($taskRunId): void {
+                $q->where('task_run_id', $taskRunId)->orWhereNull('task_run_id');
+            });
         }
 
         if ($sinceId > 0) {
@@ -110,6 +119,7 @@ final class RunController extends Controller
     public function show(Request $request, Run $run): View
     {
         $run->load(['project', 'tasks' => fn ($q) => $q->orderBy('id')]);
+        $workingDirs = $this->workingDirsForRun($run);
 
         $logsQuery = AgentLog::query()
             ->forRun($run->id)
@@ -119,7 +129,9 @@ final class RunController extends Controller
             ->latest('id');
 
         if ($taskRunId = (int) $request->query('task_run_id')) {
-            $logsQuery->where('task_run_id', $taskRunId);
+            $logsQuery->where(function ($q) use ($taskRunId): void {
+                $q->where('task_run_id', $taskRunId)->orWhereNull('task_run_id');
+            });
         }
 
         $logs = $logsQuery->paginate(25, ['*'], 'logs')->withQueryString();
@@ -136,6 +148,7 @@ final class RunController extends Controller
             'logs'             => $logs,
             'roles'            => Role::cases(),
             'availableActions' => $availableActions,
+            'workingDirs'      => $workingDirs,
             'filters' => [
                 'role'        => (string) $request->query('role', ''),
                 'level'       => (string) $request->query('level', ''),
@@ -143,5 +156,142 @@ final class RunController extends Controller
                 'task_run_id' => (string) $request->query('task_run_id', ''),
             ],
         ]);
+    }
+
+    public function stop(Run $run): RedirectResponse
+    {
+        if (in_array($run->status, [Run::STATUS_COMPLETED, Run::STATUS_FAILED, Run::STATUS_STOPPED], true)) {
+            return back()->with('status', "Run {$run->issue_key} is already finished — nothing to stop.");
+        }
+
+        DB::transaction(function () use ($run): void {
+            $run->update([
+                'status'            => Run::STATUS_STOPPED,
+                'stop_requested_at' => now(),
+                'summary'           => trim((string) $run->summary) !== ''
+                    ? $run->summary
+                    : 'Stopped by operator.',
+            ]);
+
+            $run->tasks()
+                ->whereNotIn('status', [
+                    TaskRun::STATUS_COMPLETED,
+                    TaskRun::STATUS_FAILED,
+                ])
+                ->update([
+                    'status'      => TaskRun::STATUS_FAILED,
+                    'finished_at' => now(),
+                ]);
+        });
+
+        $killed = $this->killRunningCliProcesses($run);
+
+        AiTeamLog::warning("[ai-team] run {$run->issue_key} stopped by operator", [
+            'action'         => 'run.stopped',
+            'run_id'         => $run->id,
+            'issue_key'      => $run->issue_key,
+            'killed_pids'    => $killed,
+        ]);
+
+        $msg = "Run {$run->issue_key} stopped.";
+        if ($killed !== []) $msg .= ' Killed PIDs: ' . implode(', ', $killed) . '.';
+
+        return back()->with('status', $msg);
+    }
+
+    /**
+     * Best-effort: SIGTERM every recorded CLI PID for this run's tasks.
+     * Returns the PIDs we actually signalled.
+     *
+     * @return list<int>
+     */
+    private function killRunningCliProcesses(Run $run): array
+    {
+        if (! function_exists('posix_kill')) {
+            return [];
+        }
+
+        $pids = $run->tasks()
+            ->whereNotNull('cli_pid')
+            ->pluck('cli_pid')
+            ->filter()
+            ->map(fn ($p) => (int) $p)
+            ->values()
+            ->all();
+
+        $signalled = [];
+        foreach ($pids as $pid) {
+            if ($pid <= 0) continue;
+            if (@posix_kill($pid, 15)) { // SIGTERM
+                $signalled[] = $pid;
+            }
+        }
+
+        if ($signalled !== []) {
+            $run->tasks()
+                ->whereIn('cli_pid', $signalled)
+                ->update(['cli_pid' => null]);
+        }
+
+        return $signalled;
+    }
+
+    /**
+     * Distinct paths the run will operate in, grouped by role: every
+     * attached agent's project_paths, plus the run's stored working_dir
+     * as a fallback bucket if it isn't already covered. Path-less pivot
+     * rows (delegation-only PM membership) contribute nothing.
+     *
+     * @return array<string, list<array{path: string, label: ?string}>>
+     */
+    private function workingDirsForRun(Run $run): array
+    {
+        $grouped = [];
+
+        if ($run->project !== null) {
+            $rolesOnRun = $run->tasks->pluck('role')->filter()->unique()->values()->all();
+            if ($rolesOnRun === []) {
+                $rolesOnRun = [Role::ProjectManager->value];
+            }
+
+            $rows = DB::table('agent_project_path as app')
+                ->join('agents as a', 'a.id', '=', 'app.agent_id')
+                ->join('project_paths as pp', 'pp.id', '=', 'app.project_path_id')
+                ->where('app.project_id', $run->project->id)
+                ->whereIn('a.role', $rolesOnRun)
+                ->where('a.enabled', true)
+                ->whereNotNull('app.project_path_id')
+                ->select('a.role as role', 'pp.label as label', 'pp.path as path')
+                ->orderBy('a.role')
+                ->orderBy('pp.id')
+                ->get();
+
+            foreach ($rows as $r) {
+                $role = (string) $r->role;
+                $path = (string) $r->path;
+                $grouped[$role] ??= [];
+                foreach ($grouped[$role] as $existing) {
+                    if ($existing['path'] === $path) continue 2;
+                }
+                $grouped[$role][] = ['path' => $path, 'label' => $r->label];
+            }
+        }
+
+        // Surface the run's recorded cwd (used by FinalizeRun for the PR)
+        // when it isn't already covered by an agent attachment.
+        if ($run->working_dir) {
+            $covered = false;
+            foreach ($grouped as $entries) {
+                foreach ($entries as $entry) {
+                    if ($entry['path'] === $run->working_dir) { $covered = true; break 2; }
+                }
+            }
+            if (! $covered) {
+                $grouped['run'] ??= [];
+                $grouped['run'][] = ['path' => (string) $run->working_dir, 'label' => null];
+            }
+        }
+
+        return $grouped;
     }
 }

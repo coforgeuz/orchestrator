@@ -102,8 +102,12 @@ final class PromptComposer
      * Worker prompt for backend/frontend/qa. Includes the task context,
      * the worker's specific subtask, and any output from upstream task_runs
      * the worker depends on so the discussion is real.
+     *
+     * `$workingDir` is the cwd actually handed to this worker's CLI — pass
+     * it explicitly rather than reading $run->working_dir, because each
+     * worker may operate on a different path within the project.
      */
-    public function forWorker(TaskItem $item, Run $run, TaskRun $task): string
+    public function forWorker(TaskItem $item, Run $run, TaskRun $task, ?string $workingDir = null): string
     {
         $teamStatus = $this->teamStatus($run, $task);
         $upstream = $this->upstreamSummary($run, $task);
@@ -111,10 +115,14 @@ final class PromptComposer
         $delegationBlock = $this->delegationBlock($run, $task);
 
         $description = trim($item->description) !== '' ? $item->description : '(no description)';
+        $effectiveDir = $workingDir ?? $run->working_dir;
+        $workingDirLine = (string) $effectiveDir !== ''
+            ? "Working directory: {$effectiveDir}"
+            : 'Working directory: (none — agent has no path; do not write files)';
 
         return <<<PROMPT
             Task: {$item->id} — {$item->title}
-            Working directory: {$run->working_dir}
+            {$workingDirLine}
 
             Team status (so you know where you sit in the run):
             {$teamStatus}

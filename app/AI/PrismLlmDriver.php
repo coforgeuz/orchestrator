@@ -25,8 +25,12 @@ final class PrismLlmDriver implements LlmDriver
         private readonly array $providerConfig = [],
     ) {}
 
-    public function generate(string $systemPrompt, string $userPrompt, ?string $workingDirectory = null): string
-    {
+    public function generate(
+        string $systemPrompt,
+        string $userPrompt,
+        ?string $workingDirectory = null,
+        ?\Closure $onProcessStarted = null,
+    ): string {
         $request = Prism::text()
             ->using($this->provider, $this->model, $this->providerConfig)
             ->withSystemPrompt($systemPrompt)

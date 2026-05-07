@@ -23,8 +23,12 @@ final class FakeLlmDriver implements LlmDriver
         private readonly string $name = 'fake',
     ) {}
 
-    public function generate(string $systemPrompt, string $userPrompt, ?string $workingDirectory = null): string
-    {
+    public function generate(
+        string $systemPrompt,
+        string $userPrompt,
+        ?string $workingDirectory = null,
+        ?\Closure $onProcessStarted = null,
+    ): string {
         $this->calls[] = [
             'system' => $systemPrompt,
             'user'   => $userPrompt,

@@ -70,6 +70,22 @@ final class RunAgentTask implements ShouldQueue
             throw new RuntimeException("Run {$run->id} has no project — cannot resolve agents/tracker.");
         }
 
+        // Honor a stop request placed on the run before this task started.
+        if ($run->stop_requested_at !== null) {
+            $task->update([
+                'status'      => TaskRun::STATUS_FAILED,
+                'output'      => 'Stopped by operator before starting.',
+                'finished_at' => now(),
+            ]);
+            AiTeamLog::info('[ai-team] worker skipped — run stopped', [
+                'action'      => 'agent.stopped',
+                'run_id'      => $run->id,
+                'task_run_id' => $task->id,
+                'role'        => $task->role,
+            ]);
+            return;
+        }
+
         AiTeamLog::info('[ai-team] worker took task', [
             'action'      => 'agent.took_task',
             'run_id'      => $run->id,
@@ -94,6 +110,8 @@ final class RunAgentTask implements ShouldQueue
 
             // Resolve the working dir from the worker's own attached path
             // (each worker may operate on a different path within the project).
+            // Path-less agents (e.g. delegation-only PM) get a null cwd —
+            // their CLI driver runs in the app process directory.
             $workingDir = $projects->resolveForAgent($project, $agentModel);
 
             AiTeamLog::info('[ai-team] worker executing agent', [
@@ -108,8 +126,14 @@ final class RunAgentTask implements ShouldQueue
             ]);
 
             $rawOutput = $agent->execute(
-                userPrompt: $composer->forWorker($item, $run, $task),
+                userPrompt: $composer->forWorker($item, $run, $task, $workingDir),
                 workingDirectory: $workingDir,
+                onProcessStarted: function (int $pid) use ($task): void {
+                    // Record the spawned CLI's PID so a Stop Run action
+                    // can SIGTERM it. Best-effort — the row may have been
+                    // updated/deleted in the meantime.
+                    $task->forceFill(['cli_pid' => $pid])->saveQuietly();
+                },
             );
 
             AgentMessage::create([
@@ -137,6 +161,7 @@ final class RunAgentTask implements ShouldQueue
             $task->update([
                 'status'      => TaskRun::STATUS_COMPLETED,
                 'output'      => $renderedOutput,
+                'cli_pid'     => null,
                 'finished_at' => now(),
             ]);
 
@@ -166,6 +191,7 @@ final class RunAgentTask implements ShouldQueue
             $task->update([
                 'status'      => TaskRun::STATUS_FAILED,
                 'output'      => '[' . $e::class . '] ' . $e->getMessage(),
+                'cli_pid'     => null,
                 'finished_at' => now(),
             ]);
 

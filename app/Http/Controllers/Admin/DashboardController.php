@@ -84,6 +84,10 @@ final class DashboardController extends Controller
                 'pr_url'      => $run->pr_url,
                 'created_at'  => $run->created_at?->toIso8601String(),
                 'show_url'    => route('admin.runs.show', $run),
+                'stop_url'    => route('admin.runs.stop', $run),
+                'stoppable'   => in_array($run->status, [
+                    Run::STATUS_PENDING, Run::STATUS_RUNNING, Run::STATUS_PAUSED,
+                ], true),
             ])->all(),
             'server_time' => now()->toIso8601String(),
         ]);

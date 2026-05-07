@@ -128,12 +128,13 @@ final class ProjectController extends Controller
     {
         $data = $request->validate([
             'agent_id'          => ['required', 'integer', 'exists:agents,id'],
-            'project_path_ids'  => ['required', 'array', 'min:1'],
+            'project_path_ids'  => ['nullable', 'array'],
             'project_path_ids.*' => ['integer', 'exists:project_paths,id'],
         ]);
 
-        $this->ensurePathsBelongToProject($project, $data['project_path_ids']);
-        $this->syncAgentPaths($project, (int) $data['agent_id'], $data['project_path_ids']);
+        $pathIds = $data['project_path_ids'] ?? [];
+        $this->ensurePathsBelongToProject($project, $pathIds);
+        $this->syncAgentPaths($project, (int) $data['agent_id'], $pathIds);
 
         return back()->with('status', 'Agent attached.');
     }
@@ -151,7 +152,7 @@ final class ProjectController extends Controller
     public function storeAgent(Request $request, Project $project): RedirectResponse
     {
         $data = $this->validatedAgent($request, null);
-        $pathIds = $data['project_path_ids'];
+        $pathIds = $data['project_path_ids'] ?? [];
         unset($data['project_path_ids']);
 
         $this->ensurePathsBelongToProject($project, $pathIds);
@@ -166,7 +167,7 @@ final class ProjectController extends Controller
     public function updateAgent(Request $request, Project $project, Agent $agent): RedirectResponse
     {
         $data = $this->validatedAgent($request, $agent->id);
-        $pathIds = $data['project_path_ids'];
+        $pathIds = $data['project_path_ids'] ?? [];
         unset($data['project_path_ids']);
 
         $this->ensurePathsBelongToProject($project, $pathIds);
@@ -189,9 +190,6 @@ final class ProjectController extends Controller
     public function seedDefaultAgents(Project $project): RedirectResponse
     {
         $pathIds = $project->paths()->pluck('id')->all();
-        if (empty($pathIds)) {
-            return back()->with('error', 'Add at least one working directory before seeding default agents.');
-        }
 
         $defaultDriver = AiDriver::where('is_default', true)->where('enabled', true)->first()
             ?? AiDriver::where('enabled', true)->orderBy('id')->first();
@@ -215,12 +213,17 @@ final class ProjectController extends Controller
                 $created++;
             }
 
-            $this->syncAgentPaths($project, $agent->id, $pathIds, replaceExisting: false);
+            // PM is delegation-only — never bind it to a path even when the
+            // project has them. Workers get attached to all paths so a fresh
+            // seed gives them somewhere to operate.
+            $rolePaths = $roleValue === Role::ProjectManager->value ? [] : $pathIds;
+            $this->syncAgentPaths($project, $agent->id, $rolePaths, replaceExisting: false);
             $attached++;
         }
 
         $msg = "Seeded {$attached} default agent(s) on this project";
         if ($created > 0) $msg .= " (created {$created} new)";
+        if (empty($pathIds)) $msg .= ' (no paths configured — workers will need a path before they can run)';
         $msg .= '.';
 
         return back()->with('status', $msg);
@@ -396,7 +399,7 @@ final class ProjectController extends Controller
             'class_override'    => ['nullable', 'string', 'max:255'],
             'driver_id'         => ['nullable', 'integer', 'exists:ai_drivers,id'],
             'enabled'           => ['nullable', 'boolean'],
-            'project_path_ids'  => ['required', 'array', 'min:1'],
+            'project_path_ids'  => ['nullable', 'array'],
             'project_path_ids.*' => ['integer', 'exists:project_paths,id'],
         ]);
         $data['enabled'] = (bool) ($data['enabled'] ?? false);
@@ -424,6 +427,9 @@ final class ProjectController extends Controller
 
     private function ensurePathsBelongToProject(Project $project, array $pathIds): void
     {
+        if ($pathIds === []) {
+            return;
+        }
         $valid = $project->paths()->whereIn('id', $pathIds)->pluck('id')->all();
         abort_unless(count($valid) === count($pathIds), 422, 'One or more paths do not belong to this project.');
     }
@@ -448,6 +454,36 @@ final class ProjectController extends Controller
             }
 
             $now = now();
+
+            // No paths selected → record project membership without a path.
+            // Used for delegation-only roles (e.g. PM) that don't need a cwd.
+            if ($pathIds === []) {
+                $exists = DB::table('agent_project_path')
+                    ->where('agent_id', $agentId)
+                    ->where('project_id', $project->id)
+                    ->whereNull('project_path_id')
+                    ->exists();
+
+                if (! $exists) {
+                    DB::table('agent_project_path')->insert([
+                        'agent_id'        => $agentId,
+                        'project_id'      => $project->id,
+                        'project_path_id' => null,
+                        'created_at'      => $now,
+                        'updated_at'      => $now,
+                    ]);
+                }
+                return;
+            }
+
+            // Path-bound rows: drop any prior null-membership row so the agent
+            // doesn't carry a stale "no path" link alongside real attachments.
+            DB::table('agent_project_path')
+                ->where('agent_id', $agentId)
+                ->where('project_id', $project->id)
+                ->whereNull('project_path_id')
+                ->delete();
+
             foreach ($pathIds as $pathId) {
                 DB::table('agent_project_path')->updateOrInsert(
                     [

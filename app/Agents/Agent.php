@@ -23,12 +23,16 @@ class Agent
         protected readonly LlmDriver $driver,
     ) {}
 
-    public function execute(string $userPrompt, ?string $workingDirectory = null): string
-    {
+    public function execute(
+        string $userPrompt,
+        ?string $workingDirectory = null,
+        ?\Closure $onProcessStarted = null,
+    ): string {
         return $this->driver->generate(
             systemPrompt: $this->systemPrompt,
             userPrompt: $userPrompt,
             workingDirectory: $workingDirectory,
+            onProcessStarted: $onProcessStarted,
         );
     }
 

@@ -20,8 +20,18 @@ interface LlmDriver
      * Run a single non-streaming completion. The driver is responsible for
      * any retry/error policy; on terminal failure it should throw rather
      * than return an empty string.
+     *
+     * `$onProcessStarted` is called once with the spawned CLI's PID for
+     * drivers that shell out (CliLlmDriver). API drivers can ignore it.
+     * Used by the orchestrator to record the PID so a Stop Run action can
+     * signal the in-flight process.
      */
-    public function generate(string $systemPrompt, string $userPrompt, ?string $workingDirectory = null): string;
+    public function generate(
+        string $systemPrompt,
+        string $userPrompt,
+        ?string $workingDirectory = null,
+        ?\Closure $onProcessStarted = null,
+    ): string;
 
     public function name(): string;
 }

@@ -31,11 +31,12 @@ final class ProjectResolver
 
     /**
      * Resolve the working directory for a specific agent on a project.
-     * Picks the first path the agent is attached to (project_path_id),
-     * falling back to the project's default path. Throws if the agent
-     * has no attachment AND the project has no default path.
+     * Picks the first path the agent is attached to (project_path_id).
+     * Returns null when the agent is attached to the project but has no
+     * path bound (e.g. a delegation-only role like PM) — callers may
+     * leave the CLI cwd unset for such agents.
      */
-    public function resolveForAgent(Project $project, AgentModel $agent): string
+    public function resolveForAgent(Project $project, AgentModel $agent): ?string
     {
         $row = $agent->projectPaths()
             ->where('project_paths.project_id', $project->id)
@@ -43,9 +44,7 @@ final class ProjectResolver
             ->first();
 
         if ($row === null) {
-            throw new RuntimeException(
-                "Agent '{$agent->name}' is not attached to any path on project '{$project->name}'."
-            );
+            return null;
         }
 
         return $this->expandAndCheck((string) $row->path, $project->name);
