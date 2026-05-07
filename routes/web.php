@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Http\Controllers\Admin\AiDriverController;
 use App\Http\Controllers\Admin\DashboardController;
 use App\Http\Controllers\Admin\LogController;
+use App\Http\Controllers\Admin\SystemLogController;
 use App\Http\Controllers\Admin\ProcessController;
 use App\Http\Controllers\Admin\ProjectController;
 use App\Http\Controllers\Admin\RunController;
@@ -30,6 +31,11 @@ Route::middleware('auth')->prefix('admin')->name('admin.')->group(function (): v
 
     Route::get('logs', [LogController::class, 'index'])->name('logs.index');
     Route::get('logs.json', [LogController::class, 'stream'])->name('logs.json');
+    Route::post('logs/clear', [LogController::class, 'clear'])->name('logs.clear');
+
+    Route::get('system-logs', [SystemLogController::class, 'index'])->name('system-logs.index');
+    Route::get('system-logs.json', [SystemLogController::class, 'stream'])->name('system-logs.json');
+    Route::post('system-logs/clear', [SystemLogController::class, 'clear'])->name('system-logs.clear');
 
     Route::post('processes/restart-all',       [ProcessController::class, 'restartAll'])->name('processes.restart-all');
     Route::post('processes/{service}/start',   [ProcessController::class, 'start'])->name('processes.start');

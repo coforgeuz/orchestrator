@@ -9,6 +9,7 @@ use App\Http\Controllers\Controller;
 use App\Models\AgentLog;
 use App\Models\Project;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
 
@@ -121,5 +122,13 @@ final class LogController extends Controller
                 'project_id' => (string) $request->query('project_id', ''),
             ],
         ]);
+    }
+
+    public function clear(): RedirectResponse
+    {
+        $deleted = AgentLog::query()->delete();
+
+        return redirect()->route('admin.logs.index')
+            ->with('status', "Cleared {$deleted} log entr" . ($deleted === 1 ? 'y' : 'ies') . '.');
     }
 }

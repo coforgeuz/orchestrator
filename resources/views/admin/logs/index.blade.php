@@ -3,6 +3,20 @@
 
 @section('content')
     <div class="card">
+        <div class="card-head">
+            <h2 style="margin:0;">Run / agent logs</h2>
+            <form method="POST" action="{{ route('admin.logs.clear') }}"
+                  onsubmit="return confirm('Clear ALL run/agent logs? This cannot be undone.');"
+                  style="display:inline;">
+                @csrf
+                <button type="submit" class="btn sm danger">Clear logs</button>
+            </form>
+        </div>
+
+        @if (session('status'))
+            <div class="empty" style="background:#ecfdf5; color:#065f46; border-color:#10b98133;">{{ session('status') }}</div>
+        @endif
+
         <form method="GET" class="filter-bar" action="{{ route('admin.logs.index') }}">
             <div class="field wide">
                 <label for="q">Search</label>

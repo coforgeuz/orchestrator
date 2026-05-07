@@ -29,6 +29,9 @@
             <a href="{{ route('admin.logs.index') }}" class="{{ str_starts_with($r, 'admin.logs') ? 'active' : '' }}">
                 <i class="nav-icon fa-solid fa-list-ul"></i> Logs
             </a>
+            <a href="{{ route('admin.system-logs.index') }}" class="{{ str_starts_with($r, 'admin.system-logs') ? 'active' : '' }}">
+                <i class="nav-icon fa-solid fa-server"></i> System logs
+            </a>
 
             <div class="nav-section">Configuration</div>
             <a href="{{ route('admin.projects.index') }}" class="{{ str_starts_with($r, 'admin.projects') ? 'active' : '' }}">

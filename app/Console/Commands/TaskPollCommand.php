@@ -7,6 +7,7 @@ namespace App\Console\Commands;
 use App\Orchestration\Contracts\TaskOrchestrator;
 use App\Support\AiTeamLog;
 use App\Support\Settings;
+use App\Support\SystemLogWriter;
 use App\Tasks\Contracts\TrackerRegistry;
 use App\Tasks\TaskPoller;
 use Illuminate\Console\Attributes\Description;
@@ -28,6 +29,10 @@ final class TaskPollCommand extends Command
         $once = (bool) $this->option('once');
 
         $this->components->info("Polling every {$interval}s. Press Ctrl+C to stop.");
+        SystemLogWriter::poller('info', "poller started — interval {$interval}s, mode=" . ($once ? 'once' : 'loop'), [
+            'interval' => $interval,
+            'once'     => $once,
+        ], action: 'poller.started');
 
         do {
             try {
@@ -36,6 +41,11 @@ final class TaskPollCommand extends Command
                 Settings::set('poller_last_dispatched', (string) $count);
                 if ($count > 0) {
                     $this->line("dispatched {$count} task(s).");
+                    SystemLogWriter::poller('info', "tick dispatched {$count} task(s)", [
+                        'dispatched' => $count,
+                    ], action: 'poller.tick');
+                } else {
+                    SystemLogWriter::poller('debug', 'tick: no new tasks', [], action: 'poller.tick');
                 }
             } catch (Throwable $e) {
                 Settings::set('poller_last_error_at', (string) now()->getTimestamp());
@@ -44,12 +54,16 @@ final class TaskPollCommand extends Command
                 AiTeamLog::warning("[ai-team] poll error: {$e->getMessage()}", [
                     'exception' => $e::class,
                 ]);
+                SystemLogWriter::poller('error', "poll error: {$e->getMessage()}", [
+                    'exception' => $e::class,
+                ], action: 'poller.error');
             }
 
             if ($once) break;
             sleep(max(1, $interval));
         } while (true);
 
+        SystemLogWriter::poller('info', 'poller stopped', [], action: 'poller.stopped');
         return self::SUCCESS;
     }
 }
