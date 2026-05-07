@@ -156,6 +156,11 @@ final class RunAgentTask implements ShouldQueue
                 return;
             }
 
+            if ($parsed->needsWait && $parsed->waitOnTaskId !== null) {
+                $this->pauseForSibling($task, $run, $rawOutput, $parsed->waitOnTaskId, (string) $parsed->question);
+                return;
+            }
+
             $renderedOutput = $parsed->toText();
 
             $task->update([
@@ -225,6 +230,36 @@ final class RunAgentTask implements ShouldQueue
             if (! $deps->isReady($dep)) continue;
 
             self::dispatch($dep->id);
+        }
+
+        // Wake any sibling that paused itself with WAITING_ON: <this task_id>.
+        // These are dynamic runtime waits (not declared in the plan's
+        // depends_on), so they live on a different status and need a separate
+        // sweep here. Reset to PENDING so the worker re-runs from scratch with
+        // the now-completed sibling's output visible in the team-status block
+        // and (if listed) in upstream output.
+        $awaiters = TaskRun::where('run_id', $justFinished->run_id)
+            ->where('status', TaskRun::STATUS_AWAITING_SIBLING)
+            ->where('wait_on_task_id', $justFinished->task_id)
+            ->get();
+
+        foreach ($awaiters as $awaiter) {
+            $awaiter->update([
+                'status'          => TaskRun::STATUS_PENDING,
+                'wait_on_task_id' => null,
+                'started_at'      => null,
+            ]);
+
+            AiTeamLog::info('[ai-team] sibling completed, waking awaiter', [
+                'action'             => 'awaiter.resumed',
+                'run_id'             => $awaiter->run_id,
+                'task_run_id'        => $awaiter->id,
+                'task_id'            => $awaiter->task_id,
+                'role'               => $awaiter->role,
+                'completed_task_id'  => $justFinished->task_id,
+            ]);
+
+            self::dispatch($awaiter->id);
         }
     }
 
@@ -354,12 +389,20 @@ final class RunAgentTask implements ShouldQueue
             'finished_at' => null,
         ]);
 
+        // Hold siblings while we wait for the human reply — but only ones
+        // that are actually free to advance (PENDING/BLOCKED). Tasks already
+        // paused for their own reason (AWAITING_SIBLING, AWAITING_DELEGATION)
+        // have an independent resume condition; subordinating them to this
+        // clarification would leave them stuck after the human replies,
+        // because resume only restores AWAITING_CLARIFICATION rows.
         $run->tasks()
             ->where('id', '!=', $task->id)
             ->whereNotIn('status', [
                 TaskRun::STATUS_COMPLETED,
                 TaskRun::STATUS_FAILED,
                 TaskRun::STATUS_RUNNING,
+                TaskRun::STATUS_AWAITING_DELEGATION,
+                TaskRun::STATUS_AWAITING_SIBLING,
             ])
             ->update(['status' => TaskRun::STATUS_AWAITING_CLARIFICATION]);
 
@@ -456,6 +499,119 @@ final class RunAgentTask implements ShouldQueue
                 'exception' => $e::class,
             ]);
         }
+    }
+
+    /**
+     * Agent reported it is blocked on a sibling TaskRun in this run that
+     * hasn't produced its output yet (e.g. frontend wants APIs that backend
+     * is still building). No clarification, no delegation — just pause this
+     * task until the named sibling reaches a terminal state. The wake-up is
+     * driven by dispatchReadyDependents() when that sibling completes.
+     *
+     * Edge cases:
+     *  - sibling already COMPLETED → resume immediately (the agent didn't
+     *    realise output was already available; saves a round trip).
+     *  - sibling FAILED → fail this task too; nothing useful to wait for.
+     *  - sibling not in this run → fail with a clear message; the agent
+     *    named something it shouldn't have.
+     *  - sibling is the same task_id → fail; can't wait on yourself.
+     */
+    private function pauseForSibling(
+        TaskRun $task,
+        Run $run,
+        string $output,
+        string $waitOnTaskId,
+        string $reason,
+    ): void {
+        if ($waitOnTaskId === $task->task_id) {
+            $this->failWaitWithReason($task, $output, "Cannot wait on self ({$waitOnTaskId}).");
+            return;
+        }
+
+        /** @var TaskRun|null $target */
+        $target = $run->tasks()->where('task_id', $waitOnTaskId)->first();
+
+        if ($target === null) {
+            $this->failWaitWithReason(
+                $task,
+                $output,
+                "wait_on_task_id '{$waitOnTaskId}' is not a sibling in this run.",
+            );
+            return;
+        }
+
+        if ($target->status === TaskRun::STATUS_COMPLETED) {
+            $task->update([
+                'status'          => TaskRun::STATUS_PENDING,
+                'wait_on_task_id' => null,
+                'output'          => $output,
+                'started_at'      => null,
+            ]);
+
+            AiTeamLog::info('[ai-team] wait target already completed, re-dispatching', [
+                'action'      => 'awaiter.short_circuit',
+                'run_id'      => $run->id,
+                'task_run_id' => $task->id,
+                'task_id'     => $task->task_id,
+                'wait_on'     => $waitOnTaskId,
+            ]);
+
+            self::dispatch($task->id);
+            return;
+        }
+
+        if ($target->status === TaskRun::STATUS_FAILED) {
+            $this->failWaitWithReason(
+                $task,
+                $output,
+                "Cannot proceed: sibling '{$waitOnTaskId}' has already FAILED.",
+            );
+            return;
+        }
+
+        $task->update([
+            'status'          => TaskRun::STATUS_AWAITING_SIBLING,
+            'wait_on_task_id' => $waitOnTaskId,
+            'output'          => $output,
+            'cli_pid'         => null,
+            'finished_at'     => null,
+        ]);
+
+        AgentMessage::create([
+            'run_id'      => $run->id,
+            'task_run_id' => $task->id,
+            'author'      => 'system',
+            'body'        => "{$task->role} paused, waiting on sibling {$waitOnTaskId}.\n\n{$reason}",
+        ]);
+
+        AiTeamLog::info('[ai-team] task paused, awaiting sibling', [
+            'action'      => 'awaiter.paused',
+            'run_id'      => $run->id,
+            'task_run_id' => $task->id,
+            'task_id'     => $task->task_id,
+            'role'        => $task->role,
+            'wait_on'     => $waitOnTaskId,
+            'reason'      => mb_substr($reason, 0, 500),
+        ]);
+    }
+
+    private function failWaitWithReason(TaskRun $task, string $rawOutput, string $reason): void
+    {
+        $task->update([
+            'status'      => TaskRun::STATUS_FAILED,
+            'output'      => $rawOutput . "\n\n[wait rejected] " . $reason,
+            'cli_pid'     => null,
+            'finished_at' => now(),
+        ]);
+
+        AiTeamLog::warning('[ai-team] wait rejected', [
+            'action'      => 'awaiter.rejected',
+            'run_id'      => $task->run_id,
+            'task_run_id' => $task->id,
+            'task_id'     => $task->task_id,
+            'role'        => $task->role,
+            'reason'      => $reason,
+        ]);
     }
 
     /**

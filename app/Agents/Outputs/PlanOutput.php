@@ -22,8 +22,10 @@ final class PlanOutput extends AgentOutput
         public readonly array $plan,
         bool $needsDelegation = false,
         ?Role $delegationTarget = null,
+        bool $needsWait = false,
+        ?string $waitOnTaskId = null,
     ) {
-        parent::__construct($needsClarification, $question, $needsDelegation, $delegationTarget);
+        parent::__construct($needsClarification, $question, $needsDelegation, $delegationTarget, $needsWait, $waitOnTaskId);
     }
 
     public function toText(): string

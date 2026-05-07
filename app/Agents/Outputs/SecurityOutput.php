@@ -24,11 +24,13 @@ final class SecurityOutput extends AgentOutput
         public readonly array $notes,
         bool $needsDelegation = false,
         ?Role $delegationTarget = null,
+        bool $needsWait = false,
+        ?string $waitOnTaskId = null,
     ) {
         if (! in_array($status, [self::STATUS_PASS, self::STATUS_FAIL, ''], true)) {
             throw new InvalidArgumentException("SecurityOutput.status must be pass|fail, got '{$status}'.");
         }
-        parent::__construct($needsClarification, $question, $needsDelegation, $delegationTarget);
+        parent::__construct($needsClarification, $question, $needsDelegation, $delegationTarget, $needsWait, $waitOnTaskId);
     }
 
     public function toText(): string
@@ -38,6 +40,9 @@ final class SecurityOutput extends AgentOutput
         }
         if ($this->needsDelegation) {
             return 'Delegating to ' . ($this->delegationTarget?->value ?? '?') . ': ' . ($this->question ?? '');
+        }
+        if ($this->needsWait) {
+            return 'Waiting on ' . ($this->waitOnTaskId ?? '?') . ': ' . ($this->question ?? '');
         }
 
         $findings = $this->findings === []

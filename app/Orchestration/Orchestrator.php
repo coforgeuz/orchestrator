@@ -384,8 +384,36 @@ final class Orchestrator implements TaskOrchestrator
             $assignee,
         );
 
+        // The resuming worker's tasks always go back to PENDING — that's the
+        // role the human replied to.
         foreach ($awaiting as $taskRun) {
             $taskRun->update([
+                'status'      => TaskRun::STATUS_PENDING,
+                'started_at'  => null,
+                'finished_at' => null,
+            ]);
+        }
+
+        // Sibling tasks of OTHER roles that got swept into AWAITING_CLARIFICATION
+        // by pauseForClarification also need to be released, otherwise the
+        // dispatch loop (which only picks up PENDING) leaves them stuck.
+        // If a swept task still has wait_on_task_id / delegated_to_role set,
+        // restore that paused-for-its-own-reason state instead of PENDING.
+        $otherSwept = $run->tasks()
+            ->where('status', TaskRun::STATUS_AWAITING_CLARIFICATION)
+            ->where('role', '!=', $assignee->value)
+            ->get();
+
+        foreach ($otherSwept as $sibling) {
+            if (! empty($sibling->wait_on_task_id)) {
+                $sibling->update(['status' => TaskRun::STATUS_AWAITING_SIBLING]);
+                continue;
+            }
+            if (! empty($sibling->delegated_to_role)) {
+                $sibling->update(['status' => TaskRun::STATUS_AWAITING_DELEGATION]);
+                continue;
+            }
+            $sibling->update([
                 'status'      => TaskRun::STATUS_PENDING,
                 'started_at'  => null,
                 'finished_at' => null,
@@ -397,6 +425,14 @@ final class Orchestrator implements TaskOrchestrator
         foreach ($awaiting->fresh() as $taskRun) {
             if (! $this->deps->isReady($taskRun)) continue;
             RunAgentTask::dispatch($taskRun->id);
+        }
+
+        // Also dispatch any other-role siblings we just released to PENDING
+        // whose deps are satisfied — they could be ready to run independently
+        // of the role that replied.
+        foreach ($otherSwept->fresh()->where('status', TaskRun::STATUS_PENDING) as $sibling) {
+            if (! $this->deps->isReady($sibling)) continue;
+            RunAgentTask::dispatch($sibling->id);
         }
 
         AgentMessage::create([

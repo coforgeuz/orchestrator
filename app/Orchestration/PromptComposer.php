@@ -113,6 +113,7 @@ final class PromptComposer
         $upstream = $this->upstreamSummary($run, $task);
         $commentsBlock = $this->workerCommentsBlock($item, $task);
         $delegationBlock = $this->delegationBlock($run, $task);
+        $teamRules = $this->teamCollaborationRules();
 
         $description = trim($item->description) !== '' ? $item->description : '(no description)';
         $effectiveDir = $workingDir ?? $run->working_dir;
@@ -138,7 +139,66 @@ final class PromptComposer
             Original task description (read this — it is the source of truth from the reporter):
             {$description}
             {$commentsBlock}
+
+            {$teamRules}
             PROMPT;
+    }
+
+    /**
+     * Cross-cutting team rules every worker sees. These are NOT per-role
+     * skills — they describe how the agents on a single run coordinate, and
+     * map to two extra JSON actions the orchestrator interprets:
+     *  - needs_delegation → another role's input is required and that role
+     *    isn't on this run; orchestrator routes the request and pauses you
+     *  - needs_wait → another role IS on this run and currently producing
+     *    output you depend on; orchestrator pauses you until they finish
+     *
+     * Decide which one applies by reading the team status block above.
+     */
+    private function teamCollaborationRules(): string
+    {
+        return <<<RULES
+            Team collaboration rules (apply to every run, every role):
+
+            You are not working alone. Other agents on this run are listed in
+            the team status block. Before you make assumptions, check it.
+
+            1. Need input from another role that IS NOT on this run?
+               Don't guess. Don't invent a contract. Delegate.
+               Reply with:
+                 {"action":"needs_delegation","target_role":"<role>","question":"<what you need>"}
+               Examples:
+                 - You're backend writing an API and there's no frontend on the run →
+                   ask frontend what shape they need (fields, status codes, pagination).
+                 - You're qa and the task description is implementation-light →
+                   ask backend/frontend for the test plan they expect you to verify.
+
+            2. Need output from another role that IS on this run, and their
+               status is "running" or "pending"?
+               Don't ask the human, don't assume defaults, don't proceed on
+               half-information. Pause and wait.
+               Reply with:
+                 {"action":"needs_wait","wait_on_task_id":"<their task_id from team status>","reason":"<one line>"}
+               You will be re-run automatically when they finish; their output
+               will be visible in upstream / team status next time.
+               Examples:
+                 - You're frontend wiring up real backend APIs while backend's
+                   subtask is still running → wait, don't mock.
+                 - You're qa and the implementer's subtask isn't completed yet →
+                   wait, there's nothing to test.
+                 - You're security and the build artifact isn't ready → wait.
+
+            3. Need output from a role that IS on this run and already completed?
+               Their result is already in the upstream / delegation block above.
+               Read it. Don't re-ask, don't re-delegate.
+
+            4. Blocked by something only the human reporter can answer
+               (ambiguous requirements, missing access, business decision)?
+               That's the existing clarification flow:
+                 {"action":"needs_clarification","question":"<...>"}
+
+            Pick exactly one of: complete | needs_clarification | needs_delegation | needs_wait.
+            RULES;
     }
 
     /**

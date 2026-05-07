@@ -85,9 +85,11 @@ it('attaches a path to a project via the admin form', function (): void {
 
 it('seeds the bundled default agents in one click', function (): void {
     $this->actingAs(makeAdmin());
+    $tracker = TrackerConfig::create(['name' => 't', 'type' => 'jira']);
+    $project = Project::create(['name' => 'p', 'tracker_config_id' => $tracker->id, 'tracker_project_key' => 'X']);
     AiDriver::create(['name' => 'd', 'transport' => 'cli', 'binary' => 'echo', 'is_default' => true, 'enabled' => true]);
 
-    $this->post(route('admin.agents.seed-defaults'))->assertRedirect(route('admin.agents.index'));
+    $this->post(route('admin.projects.agents.seed-defaults', $project))->assertRedirect();
 
     expect(Agent::count())->toBe(5);
     expect(Agent::pluck('role')->sort()->values()->all())
@@ -97,10 +99,12 @@ it('seeds the bundled default agents in one click', function (): void {
 
 it('does not duplicate when seeding defaults twice', function (): void {
     $this->actingAs(makeAdmin());
+    $tracker = TrackerConfig::create(['name' => 't', 'type' => 'jira']);
+    $project = Project::create(['name' => 'p', 'tracker_config_id' => $tracker->id, 'tracker_project_key' => 'X']);
     AiDriver::create(['name' => 'd', 'transport' => 'cli', 'binary' => 'echo', 'is_default' => true, 'enabled' => true]);
 
-    $this->post(route('admin.agents.seed-defaults'));
-    $this->post(route('admin.agents.seed-defaults'));
+    $this->post(route('admin.projects.agents.seed-defaults', $project));
+    $this->post(route('admin.projects.agents.seed-defaults', $project));
 
     expect(Agent::count())->toBe(5);
 });
@@ -115,7 +119,7 @@ it('attaches an agent to a project via the admin form', function (): void {
         'driver_id' => $driver->id, 'enabled' => true,
     ]);
 
-    $this->post(route('admin.projects.agents.store', $project), ['agent_ids' => [$agent->id]])
+    $this->post(route('admin.projects.agents.attach', $project), ['agent_id' => $agent->id])
         ->assertRedirect();
 
     expect($project->agents()->count())->toBe(1);

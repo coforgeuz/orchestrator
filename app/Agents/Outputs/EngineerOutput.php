@@ -24,8 +24,10 @@ final class EngineerOutput extends AgentOutput
         public readonly array $notes,
         bool $needsDelegation = false,
         ?Role $delegationTarget = null,
+        bool $needsWait = false,
+        ?string $waitOnTaskId = null,
     ) {
-        parent::__construct($needsClarification, $question, $needsDelegation, $delegationTarget);
+        parent::__construct($needsClarification, $question, $needsDelegation, $delegationTarget, $needsWait, $waitOnTaskId);
     }
 
     public function toText(): string
@@ -35,6 +37,9 @@ final class EngineerOutput extends AgentOutput
         }
         if ($this->needsDelegation) {
             return 'Delegating to ' . ($this->delegationTarget?->value ?? '?') . ': ' . ($this->question ?? '');
+        }
+        if ($this->needsWait) {
+            return 'Waiting on ' . ($this->waitOnTaskId ?? '?') . ': ' . ($this->question ?? '');
         }
 
         $files = $this->filesChanged === []

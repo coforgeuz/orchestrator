@@ -54,6 +54,18 @@ final class OutputParser
             );
         }
 
+        if ($action === 'needs_wait') {
+            $waitOn  = $this->requireString($decoded, 'wait_on_task_id');
+            $reason  = $this->requireString($decoded, 'reason');
+            return $this->emptyForRole(
+                $role,
+                needsClarification: false,
+                question: $reason,
+                needsWait: true,
+                waitOnTaskId: $waitOn,
+            );
+        }
+
         return match ($role) {
             Role::ProjectManager  => $this->parsePlan($decoded, $action),
             Role::Backend         => $this->parseEngineer($decoded, $action),
@@ -151,23 +163,29 @@ final class OutputParser
         string $question,
         bool $needsDelegation = false,
         ?Role $delegationTarget = null,
+        bool $needsWait = false,
+        ?string $waitOnTaskId = null,
     ): AgentOutput {
         return match ($role) {
             Role::ProjectManager => new PlanOutput(
                 $needsClarification, $question, plan: [],
                 needsDelegation: $needsDelegation, delegationTarget: $delegationTarget,
+                needsWait: $needsWait, waitOnTaskId: $waitOnTaskId,
             ),
             Role::Backend, Role::Frontend => new EngineerOutput(
                 $needsClarification, $question, summary: '', filesChanged: [], notes: [],
                 needsDelegation: $needsDelegation, delegationTarget: $delegationTarget,
+                needsWait: $needsWait, waitOnTaskId: $waitOnTaskId,
             ),
             Role::Qa => new QaOutput(
                 $needsClarification, $question, status: '', checksRun: [], issues: [],
                 needsDelegation: $needsDelegation, delegationTarget: $delegationTarget,
+                needsWait: $needsWait, waitOnTaskId: $waitOnTaskId,
             ),
             Role::Security => new SecurityOutput(
                 $needsClarification, $question, status: '', findings: [], notes: [],
                 needsDelegation: $needsDelegation, delegationTarget: $delegationTarget,
+                needsWait: $needsWait, waitOnTaskId: $waitOnTaskId,
             ),
         };
     }

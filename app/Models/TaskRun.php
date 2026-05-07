@@ -16,6 +16,7 @@ class TaskRun extends Model
     public const STATUS_BLOCKED                = 'blocked';
     public const STATUS_AWAITING_CLARIFICATION = 'awaiting_clarification';
     public const STATUS_AWAITING_DELEGATION    = 'awaiting_delegation';
+    public const STATUS_AWAITING_SIBLING       = 'awaiting_sibling';
 
     protected $fillable = [
         'run_id',
@@ -27,6 +28,7 @@ class TaskRun extends Model
         'delegated_to_role',
         'delegated_from_task_run_id',
         'delegation_question',
+        'wait_on_task_id',
         'status',
         'output',
         'cli_pid',
