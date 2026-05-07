@@ -27,6 +27,36 @@ use Symfony\Component\Process\Process;
 final class CliLlmDriver implements LlmDriver
 {
     /**
+     * Laravel-conventional framework env keys that ai-team's worker has
+     * loaded into its own process env via Dotenv. They MUST be stripped
+     * before spawning an agent CLI that operates on another project,
+     * otherwise phpdotenv's non-overwriting load() in the child will
+     * keep these inherited values and the target project's .env is
+     * silently ignored — making `php artisan migrate:fresh --seed`
+     * destroy ai-team's database with the target project's seeders.
+     *
+     * Provider/API keys (ANTHROPIC_API_KEY, GEMINI_API_KEY, …) and
+     * generic shell vars (PATH, HOME, …) are intentionally NOT listed
+     * so the agent CLI can still authenticate and execute.
+     */
+    private const FRAMEWORK_ENV_KEYS = [
+        'APP_KEY', 'APP_ENV', 'APP_DEBUG', 'APP_URL', 'APP_NAME', 'APP_LOCALE', 'APP_FALLBACK_LOCALE', 'APP_TIMEZONE',
+        'DB_CONNECTION', 'DB_HOST', 'DB_PORT', 'DB_DATABASE', 'DB_USERNAME', 'DB_PASSWORD', 'DB_SOCKET', 'DB_URL',
+        'REDIS_CLIENT', 'REDIS_HOST', 'REDIS_PASSWORD', 'REDIS_PORT', 'REDIS_DB', 'REDIS_CACHE_DB', 'REDIS_URL',
+        'CACHE_DRIVER', 'CACHE_STORE', 'CACHE_PREFIX', 'CACHE_CONNECTION',
+        'SESSION_DRIVER', 'SESSION_LIFETIME', 'SESSION_CONNECTION', 'SESSION_DOMAIN', 'SESSION_SECURE_COOKIE', 'SESSION_ENCRYPT',
+        'QUEUE_CONNECTION', 'QUEUE_FAILED_DRIVER',
+        'BROADCAST_DRIVER', 'BROADCAST_CONNECTION',
+        'MAIL_MAILER', 'MAIL_HOST', 'MAIL_PORT', 'MAIL_USERNAME', 'MAIL_PASSWORD', 'MAIL_ENCRYPTION', 'MAIL_FROM_ADDRESS', 'MAIL_FROM_NAME',
+        'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_DEFAULT_REGION', 'AWS_BUCKET', 'AWS_URL', 'AWS_ENDPOINT', 'AWS_USE_PATH_STYLE_ENDPOINT',
+        'PUSHER_APP_ID', 'PUSHER_APP_KEY', 'PUSHER_APP_SECRET', 'PUSHER_APP_CLUSTER', 'PUSHER_HOST', 'PUSHER_PORT', 'PUSHER_SCHEME',
+        'LOG_CHANNEL', 'LOG_STACK', 'LOG_LEVEL', 'LOG_DEPRECATIONS_CHANNEL', 'LOG_DAILY_DAYS',
+        'FILESYSTEM_DISK', 'FILESYSTEM_DRIVER', 'FILESYSTEM_CLOUD',
+        'MEMCACHED_HOST', 'MEMCACHED_PORT', 'MEMCACHED_USERNAME', 'MEMCACHED_PASSWORD',
+        'VITE_APP_NAME', 'VITE_APP_URL',
+    ];
+
+    /**
      * @param  list<string>  $args
      */
     public function __construct(
@@ -52,8 +82,16 @@ final class CliLlmDriver implements LlmDriver
         // TERM is only relevant when we're using PTY to coax line-buffered
         // output out of a TUI-rendering CLI. In stream-json mode claude
         // emits structured events to stdout itself (already line-flushed
-        // and TTY-agnostic), so we leave the env alone.
-        $env = $streamJson ? null : ['TERM' => 'xterm-256color'];
+        // and TTY-agnostic), so the only base var we set is the PTY hint.
+        $env = $streamJson ? [] : ['TERM' => 'xterm-256color'];
+
+        // Symfony Process always merges $env with the parent process env.
+        // Pass false for each Laravel framework key so the inherited value
+        // from ai-team's worker is dropped — the target project's .env
+        // (loaded by the child Laravel via phpdotenv) then wins.
+        foreach (self::FRAMEWORK_ENV_KEYS as $key) {
+            $env[$key] = false;
+        }
 
         $process = new Process(
             command: array_merge([$this->binary], $this->args, [$prompt]),
