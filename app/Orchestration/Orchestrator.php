@@ -180,6 +180,28 @@ final class Orchestrator implements TaskOrchestrator
         }
     }
 
+    /**
+     * Worker roles (backend/frontend/qa/security) that have an enabled agent
+     * attached to this project. Passed to the PM so it only plans subtasks
+     * for roles the orchestrator can actually dispatch.
+     *
+     * @return list<string>
+     */
+    private function availableWorkerRoles(Project $project): array
+    {
+        $available = [];
+        foreach (Role::plannableRoles() as $r) {
+            $exists = $project->agents()
+                ->where('role', $r->value)
+                ->where('agents.enabled', true)
+                ->exists();
+            if ($exists) {
+                $available[] = $r->value;
+            }
+        }
+        return $available;
+    }
+
     // ---- Single-role (worker-assigned) flow ------------------------------
 
     private function startSingleRoleRun(TaskItem $task, Project $project, Role $role, ?string $workingDir): Run
@@ -567,7 +589,12 @@ final class Orchestrator implements TaskOrchestrator
         ]);
 
         $planResult = $pm->plan(
-            $this->prompts->forProjectManager($task, $returned, $sinceComments),
+            $this->prompts->forProjectManager(
+                $task,
+                $returned,
+                $sinceComments,
+                $this->availableWorkerRoles($project),
+            ),
             $workingDir,
         );
 

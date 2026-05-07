@@ -29,6 +29,7 @@ class TaskRun extends Model
         'delegated_from_task_run_id',
         'delegation_question',
         'wait_on_task_id',
+        'parse_retries',
         'status',
         'output',
         'cli_pid',

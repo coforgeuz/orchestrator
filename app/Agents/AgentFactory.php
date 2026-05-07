@@ -19,6 +19,7 @@ final class AgentFactory
 {
     public function __construct(
         private readonly ProviderRegistry $providers,
+        private readonly SystemPromptWrapper $wrapper = new SystemPromptWrapper(),
     ) {}
 
     public function make(Project $project, Role|string $role): Agent
@@ -53,10 +54,12 @@ final class AgentFactory
             "Agent '{$model->name}' has unknown role '{$model->role}'."
         );
 
-        $skill = (string) $model->skill;
-        if ($skill === '') {
-            throw new RuntimeException("Agent '{$model->name}' is missing a skill prompt.");
-        }
+        // Framework rules (JSON contract, action discriminator, parse-retry
+        // awareness) wrap whatever the user wrote in agents.skill — users can
+        // shape domain expertise but cannot override how the orchestrator
+        // talks to its agents.
+        $userSkill = (string) $model->skill;
+        $systemPrompt = $this->wrapper->wrap($resolved, $userSkill);
 
         $class = (string) ($model->class_override ?: $resolved->defaultClass() ?: Agent::class);
         if (! class_exists($class) || ! is_a($class, Agent::class, allow_string: true)) {
@@ -66,6 +69,6 @@ final class AgentFactory
         $driverName = $model->driver?->name;
         $driver = $this->providers->resolve($driverName);
 
-        return new $class(role: $resolved, systemPrompt: $skill, driver: $driver);
+        return new $class(role: $resolved, systemPrompt: $systemPrompt, driver: $driver);
     }
 }

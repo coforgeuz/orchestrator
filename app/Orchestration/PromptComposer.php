@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Orchestration;
 
+use App\Models\AgentMessage;
 use App\Models\Run;
 use App\Models\TaskRun;
 use App\Tasks\TaskComment;
@@ -28,10 +29,18 @@ final class PromptComposer
      * run is what the PM should react to. Older comments stay on the
      * TaskItem (and are persisted on the run's issue_payload) for audit.
      */
+    /**
+     * @param  list<string>  $availableRoles  Worker role values (e.g. ['backend','qa']) that
+     *                                        actually have an enabled agent on this project. The PM
+     *                                        is forbidden by the framework protocol from emitting
+     *                                        subtasks for any other role — the orchestrator can't
+     *                                        resolve an agent for them, and the run would fail.
+     */
     public function forProjectManager(
         TaskItem $item,
         bool $returned,
         ?CarbonInterface $sinceComments = null,
+        array $availableRoles = [],
     ): string {
         $intro = $returned
             ? "This {$item->tracker} task was previously worked on and has been RETURNED to the open queue. "
@@ -51,8 +60,14 @@ final class PromptComposer
                 $filtered,
             ));
 
+        $rolesList = $availableRoles === []
+            ? '(none — refuse to plan; emit needs_clarification)'
+            : implode(', ', $availableRoles);
+
         return <<<PROMPT
             {$intro}
+
+            Available roles on this project (you may ONLY emit subtasks for these): {$rolesList}
 
             Tracker: {$item->tracker}
             ID: {$item->id}
@@ -113,6 +128,7 @@ final class PromptComposer
         $upstream = $this->upstreamSummary($run, $task);
         $commentsBlock = $this->workerCommentsBlock($item, $task);
         $delegationBlock = $this->delegationBlock($run, $task);
+        $parseFeedback = $this->parseRetryFeedback($task);
         $teamRules = $this->teamCollaborationRules();
 
         $description = trim($item->description) !== '' ? $item->description : '(no description)';
@@ -124,7 +140,7 @@ final class PromptComposer
         return <<<PROMPT
             Task: {$item->id} — {$item->title}
             {$workingDirLine}
-
+            {$parseFeedback}
             Team status (so you know where you sit in the run):
             {$teamStatus}
 
@@ -142,6 +158,31 @@ final class PromptComposer
 
             {$teamRules}
             PROMPT;
+    }
+
+    /**
+     * If this TaskRun was bounced back because its previous output failed to
+     * parse, surface the parser's feedback up front so the agent can correct
+     * its format. Reads the latest [parse_feedback] system message attached
+     * to this task; bare text on first run.
+     */
+    private function parseRetryFeedback(TaskRun $task): string
+    {
+        if ((int) ($task->parse_retries ?? 0) === 0) {
+            return '';
+        }
+
+        $latest = AgentMessage::where('task_run_id', $task->id)
+            ->where('author', 'system')
+            ->where('body', 'like', '[parse_feedback]%')
+            ->orderByDesc('id')
+            ->first();
+
+        $body = $latest !== null
+            ? trim(preg_replace('/^\[parse_feedback\]\s*/', '', (string) $latest->body) ?? '')
+            : 'Previous output was rejected by the parser.';
+
+        return "\n\n!! YOUR PREVIOUS RESPONSE WAS REJECTED (attempt {$task->parse_retries}) !!\n{$body}\n";
     }
 
     /**

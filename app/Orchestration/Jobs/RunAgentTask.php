@@ -23,6 +23,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use InvalidArgumentException;
 use RuntimeException;
 use Throwable;
 
@@ -144,7 +145,17 @@ final class RunAgentTask implements ShouldQueue
             ]);
 
             $role = Role::from($task->role);
-            $parsed = $parser->parse($role, $rawOutput);
+
+            try {
+                $parsed = $parser->parse($role, $rawOutput);
+            } catch (RuntimeException|InvalidArgumentException $parseError) {
+                // Malformed JSON / wrong schema is the agent's mistake, not a
+                // hard failure of the work. Re-engage the SAME agent with
+                // feedback about what went wrong so it can resubmit valid
+                // output. Only after a few retries do we give up and FAIL.
+                $this->retryAfterParseFailure($task, $run, $rawOutput, $parseError);
+                return;
+            }
 
             if ($parsed->needsClarification) {
                 $this->pauseForClarification($task, $run, $rawOutput, (string) $parsed->question, $trackers);
@@ -499,6 +510,85 @@ final class RunAgentTask implements ShouldQueue
                 'exception' => $e::class,
             ]);
         }
+    }
+
+    /**
+     * The agent's output didn't parse — malformed JSON, missing field, wrong
+     * action. The work is probably fine; the formatting isn't. Re-engage the
+     * SAME agent with a system message describing the parser error and the
+     * raw output it produced, so it can resubmit valid JSON. Capped by
+     * worker_parse_retries_max so a persistently broken agent can't loop
+     * forever.
+     */
+    private function retryAfterParseFailure(
+        TaskRun $task,
+        Run $run,
+        string $rawOutput,
+        Throwable $parseError,
+    ): void {
+        $max = max(0, Settings::int('worker_parse_retries_max', 3));
+        $retries = (int) ($task->parse_retries ?? 0) + 1;
+
+        if ($retries > $max) {
+            $task->update([
+                'status'        => TaskRun::STATUS_FAILED,
+                'output'        => "[parse failure after {$max} retries] " . $parseError->getMessage()
+                                   . "\n\nLast raw output:\n" . $rawOutput,
+                'cli_pid'       => null,
+                'parse_retries' => $retries,
+                'finished_at'   => now(),
+            ]);
+
+            AiTeamLog::error('[ai-team] worker exhausted parse retries', [
+                'action'      => 'agent.parse_exhausted',
+                'run_id'      => $run->id,
+                'issue_key'   => $run->issue_key,
+                'task_run_id' => $task->id,
+                'task_id'     => $task->task_id,
+                'role'        => $task->role,
+                'retries'     => $retries,
+                'message'     => $parseError->getMessage(),
+            ]);
+            return;
+        }
+
+        $feedback = "Your previous response could not be parsed by the orchestrator and was rejected.\n\n"
+            . "Parser error: " . $parseError->getMessage() . "\n\n"
+            . "Common causes: real newlines or unescaped quotes inside JSON string values, "
+            . "trailing prose after the closing brace, missing required fields, wrong 'action'.\n\n"
+            . "Re-emit your response as a SINGLE valid JSON object only. No markdown fences, no prose. "
+            . "Pick one action from: complete | needs_clarification | needs_delegation | needs_wait. "
+            . "Escape every embedded \\\" and \\n inside string values.";
+
+        AgentMessage::create([
+            'run_id'      => $run->id,
+            'task_run_id' => $task->id,
+            'author'      => 'system',
+            'body'        => "[parse_feedback] {$feedback}",
+        ]);
+
+        $task->update([
+            'status'        => TaskRun::STATUS_PENDING,
+            'output'        => $rawOutput,
+            'cli_pid'       => null,
+            'parse_retries' => $retries,
+            'started_at'    => null,
+            'finished_at'   => null,
+        ]);
+
+        AiTeamLog::warning('[ai-team] worker output failed to parse, retrying', [
+            'action'      => 'agent.parse_retry',
+            'run_id'      => $run->id,
+            'issue_key'   => $run->issue_key,
+            'task_run_id' => $task->id,
+            'task_id'     => $task->task_id,
+            'role'        => $task->role,
+            'attempt'     => $retries,
+            'max'         => $max,
+            'message'     => $parseError->getMessage(),
+        ]);
+
+        self::dispatch($task->id);
     }
 
     /**
