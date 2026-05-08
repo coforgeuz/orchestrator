@@ -49,8 +49,24 @@
         <div class="row">
             <div class="field full">
                 <label>Options (JSON)</label>
-                <textarea name="options" rows="10" style="min-height:200px;">{{ old('options', is_array($tracker->options ?? null) ? json_encode($tracker->options, JSON_PRETTY_PRINT) : '') }}</textarea>
-                <div class="help">Optional. Recognised keys for jira: <code>fields</code>, <code>jql_template</code>, <code>max_results</code>, <code>timeout</code>, <code>min_priorities</code>.</div>
+                <textarea name="options" rows="10" style="min-height:200px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace;"
+                          placeholder='{
+  "fields": ["summary","description","status","priority","issuetype","assignee","comment","labels","updated"],
+  "max_results": 50,
+  "timeout": 60,
+  "jql_template": "project = {project} AND status = \"To Do\" AND assignee in ({assignees}) ORDER BY priority DESC, created ASC",
+  "min_priorities": ["Highest","High","Medium"]
+}'>{{ old('options', is_array($tracker->options ?? null) ? json_encode($tracker->options, JSON_PRETTY_PRINT) : '') }}</textarea>
+                <div class="help" style="line-height:1.55;">
+                    Optional JSON object. Recognised keys for the <strong>jira</strong> tracker:
+                    <ul style="margin:6px 0 4px 18px; padding:0;">
+                        <li><code>fields</code> <em>(array of strings)</em> — Jira REST <code>fields</code> parameter. Default: <code>["summary","description","status","priority","issuetype","assignee","comment","statuscategorychangedate","updated","labels"]</code>.</li>
+                        <li><code>max_results</code> <em>(int)</em> — page size for <code>/rest/api/3/search/jql</code>. Default <code>50</code>.</li>
+                        <li><code>timeout</code> <em>(int, seconds)</em> — HTTP client timeout. Default <code>60</code>.</li>
+                        <li><code>jql_template</code> <em>(string)</em> — tracker-level fallback used when a project leaves its own JQL blank. Supports the same tokens as the project field: <code>{project}</code>, <code>{assignees}</code>, <code>{labels}</code>.</li>
+                        <li><code>min_priorities</code> <em>(array of strings)</em> — fallback priority filter (e.g. <code>["Highest","High"]</code>); items not matching are filtered out in-process.</li>
+                    </ul>
+                </div>
             </div>
         </div>
 

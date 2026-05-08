@@ -111,8 +111,17 @@
         <div class="row">
             <div class="field full">
                 <label>JQL template (optional)</label>
-                <textarea name="jql_template" rows="3" style="min-height:80px;">{{ old('jql_template', $project->jql_template) }}</textarea>
-                <div class="help">Override the tracker's default. Use <code>{project}</code> as a placeholder.</div>
+                <textarea name="jql_template" rows="3" style="min-height:80px;"
+                          placeholder='project = {project} AND status = "To Do" AND (assignee in ({assignees}) OR labels in ({labels})) ORDER BY priority DESC, created ASC'>{{ old('jql_template', $project->jql_template) }}</textarea>
+                <div class="help" style="line-height:1.55;">
+                    Override the tracker's default. The following tokens are substituted at query time:
+                    <ul style="margin:6px 0 4px 18px; padding:0;">
+                        <li><code>{project}</code> — the <strong>Tracker project key</strong> on this project (e.g. <code>KAN</code>).</li>
+                        <li><code>{assignees}</code> — quoted, comma-separated <code>accountId</code>s collected from each agent's identity on this tracker. Falls back to <code>currentUser()</code> when none are configured.</li>
+                        <li><code>{labels}</code> — quoted, comma-separated unique <em>labels</em> from every agent on this project. Falls back to <code>"__ai_team_no_labels__"</code> (matches nothing) when empty.</li>
+                    </ul>
+                    Leave blank to use the tracker's <code>options.jql_template</code> or the built-in default shown above.
+                </div>
             </div>
         </div>
 
