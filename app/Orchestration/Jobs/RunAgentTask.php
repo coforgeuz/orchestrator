@@ -123,11 +123,14 @@ final class RunAgentTask implements ShouldQueue
             $agentModel = $agents->resolveModel($project, $task->role);
             $agent = $agents->build($project, $agentModel);
 
-            // Resolve the working dir from the worker's own attached path
-            // (each worker may operate on a different path within the project).
-            // Path-less agents (e.g. delegation-only PM) get a null cwd —
-            // their CLI driver runs in the app process directory.
-            $workingDir = $projects->resolveForAgent($project, $agentModel);
+            // All agents in a Run share the Run's worktree — the per-Run
+            // checkout the orchestrator created at Run-start. We only fall
+            // back to the agent's own path when the Run was created with
+            // no working dir (PM/delegation-only flows that never touch
+            // disk).
+            $workingDir = (string) $run->working_dir !== ''
+                ? $run->working_dir
+                : $projects->resolveForAgent($project, $agentModel);
 
             AiTeamLog::info('[ai-team] worker executing agent', [
                 'action' => 'agent.executing',

@@ -20,41 +20,50 @@
     100% { box-shadow: 0 0 0 0   rgba(34, 197, 94, 0);   }
 }
 
-.agents-bulk-table td { vertical-align: middle; }
-.agents-bulk-table input[type="text"] { width: 100%; }
+.path-input-group { display: flex; gap: 6px; align-items: stretch; }
+.path-input-group input[type="text"] { flex: 1 1 auto; }
 
-.path-chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px 6px;
+.dir-picker-backdrop {
+    position: fixed; inset: 0; background: rgba(15, 23, 42, 0.55);
+    display: none; align-items: center; justify-content: center;
+    z-index: 1000;
 }
-.path-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 2px 8px;
-    border: 1px solid #d6d9e0;
-    border-radius: 999px;
-    background: #f7f8fa;
-    font-size: 12px;
-    cursor: pointer;
-    user-select: none;
+.dir-picker-backdrop.open { display: flex; }
+.dir-picker {
+    background: #fff; border-radius: 8px; box-shadow: 0 20px 60px rgba(0,0,0,.25);
+    width: min(720px, 92vw); max-height: 80vh; display: flex; flex-direction: column;
 }
-.path-chip:hover { background: #eef0f3; }
-.path-chip input { margin: 0; }
-.path-chip:has(input:checked) {
-    background: #e6f0fb;
-    border-color: #2461c4;
-    color: #1d4fa1;
+.dir-picker-head {
+    padding: 14px 18px; border-bottom: 1px solid #e5e7eb;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
 }
-
-.agent-detail-panel {
-    border: 1px solid #e5e7eb;
-    border-radius: 6px;
-    padding: 12px 16px;
-    margin-top: 14px;
-    background: #fcfcfd;
+.dir-picker-head h3 { margin: 0; font-size: 16px; }
+.dir-picker-crumbs {
+    padding: 10px 18px; background: #f8fafc; border-bottom: 1px solid #e5e7eb;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+    word-break: break-all; color: #334155;
 }
+.dir-picker-list {
+    flex: 1 1 auto; overflow-y: auto; padding: 8px 0;
+}
+.dir-picker-item {
+    display: flex; align-items: center; gap: 8px; padding: 8px 18px;
+    cursor: pointer; border: 0; background: none; width: 100%; text-align: left;
+    font: inherit; color: #1f2937;
+}
+.dir-picker-item:hover { background: #f1f5f9; }
+.dir-picker-item .dir-icon { color: #2461c4; }
+.dir-picker-item .dir-git-tag {
+    font-size: 11px; color: #166534; background: #dcfce7;
+    border-radius: 4px; padding: 1px 6px; margin-left: auto;
+}
+.dir-picker-empty { padding: 18px; color: #6b7280; font-style: italic; }
+.dir-picker-error { padding: 18px; color: #b91c1c; }
+.dir-picker-foot {
+    padding: 12px 18px; border-top: 1px solid #e5e7eb;
+    display: flex; gap: 8px; justify-content: flex-end; align-items: center;
+}
+.dir-picker-foot .spacer { flex: 1; }
 </style>
 
 {{-- ============= Project basics ============= --}}
@@ -143,7 +152,12 @@
         <tbody>
         @forelse ($project->paths as $p)
             <tr>
-                <td><input form="path-{{ $p->id }}" type="text" name="path" value="{{ $p->path }}" required></td>
+                <td>
+                    <div class="path-input-group">
+                        <input form="path-{{ $p->id }}" type="text" name="path" value="{{ $p->path }}" required data-path-input>
+                        <button type="button" class="btn sm" data-dir-picker-open>Browse…</button>
+                    </div>
+                </td>
                 <td><input form="path-{{ $p->id }}" type="text" name="label" value="{{ $p->label }}"></td>
                 <td><label><input form="path-{{ $p->id }}" type="checkbox" name="is_default" value="1" @checked($p->is_default)> default</label></td>
                 <td class="actions">
@@ -162,7 +176,10 @@
         <div class="row">
             <div class="field">
                 <label>Path</label>
-                <input type="text" name="path" required placeholder="/abs/path/to/repo">
+                <div class="path-input-group">
+                    <input type="text" name="path" required placeholder="/abs/path/to/repo" data-path-input>
+                    <button type="button" class="btn" data-dir-picker-open>Browse…</button>
+                </div>
             </div>
             <div class="field">
                 <label>Label</label>
@@ -595,5 +612,128 @@ document.querySelectorAll('[data-agent-edit-toggle]').forEach(btn => {
 </script>
 
 @endif
+
+{{-- ============= Directory picker modal ============= --}}
+<div class="dir-picker-backdrop" id="dir-picker" role="dialog" aria-modal="true" aria-labelledby="dir-picker-title">
+    <div class="dir-picker">
+        <div class="dir-picker-head">
+            <h3 id="dir-picker-title">Pick a working directory</h3>
+            <button type="button" class="btn sm" data-dir-picker-close aria-label="Close">×</button>
+        </div>
+        <div class="dir-picker-crumbs" id="dir-picker-current">/</div>
+        <div class="dir-picker-list" id="dir-picker-list"></div>
+        <div class="dir-picker-foot">
+            <button type="button" class="btn sm" id="dir-picker-up">Up</button>
+            <span class="spacer"></span>
+            <button type="button" class="btn" data-dir-picker-close>Cancel</button>
+            <button type="button" class="btn primary" id="dir-picker-select">Select this folder</button>
+        </div>
+    </div>
+</div>
+
+<script>
+(function () {
+    const modal      = document.getElementById('dir-picker');
+    if (!modal) return;
+    const listEl     = document.getElementById('dir-picker-list');
+    const currentEl  = document.getElementById('dir-picker-current');
+    const upBtn      = document.getElementById('dir-picker-up');
+    const selectBtn  = document.getElementById('dir-picker-select');
+    const browseUrl  = @json(route('admin.filesystem.browse'));
+
+    let activeInput  = null;
+    let currentPath  = null;
+    let parentPath   = null;
+    let rootPath     = null;
+
+    function open(targetInput) {
+        activeInput = targetInput;
+        modal.classList.add('open');
+        const seed = (targetInput && targetInput.value && targetInput.value.trim()) || '';
+        load(seed);
+    }
+    function close() {
+        modal.classList.remove('open');
+        activeInput = null;
+    }
+
+    async function load(path) {
+        listEl.innerHTML = '<div class="dir-picker-empty">Loading…</div>';
+        const url = browseUrl + (path ? ('?path=' + encodeURIComponent(path)) : '');
+        try {
+            const res = await fetch(url, { headers: { 'Accept': 'application/json' }, credentials: 'same-origin' });
+            if (!res.ok) {
+                const msg = res.status === 403
+                    ? 'That path is outside the allowed filesystem root.'
+                    : ('Browse failed: HTTP ' + res.status);
+                listEl.innerHTML = '<div class="dir-picker-error">' + msg + '</div>';
+                return;
+            }
+            const data = await res.json();
+            currentPath = data.path;
+            parentPath  = data.parent;
+            rootPath    = data.root;
+            currentEl.textContent = data.path;
+            upBtn.disabled = !parentPath;
+            renderEntries(data.entries || []);
+        } catch (e) {
+            listEl.innerHTML = '<div class="dir-picker-error">Browse failed: ' + (e && e.message ? e.message : 'network error') + '</div>';
+        }
+    }
+
+    function renderEntries(entries) {
+        if (entries.length === 0) {
+            listEl.innerHTML = '<div class="dir-picker-empty">(no subdirectories)</div>';
+            return;
+        }
+        listEl.innerHTML = '';
+        for (const entry of entries) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'dir-picker-item';
+            const icon = document.createElement('span');
+            icon.className = 'dir-icon';
+            icon.textContent = '📁';
+            const name = document.createElement('span');
+            name.textContent = entry.name;
+            btn.appendChild(icon);
+            btn.appendChild(name);
+            if (entry.is_git) {
+                const tag = document.createElement('span');
+                tag.className = 'dir-git-tag';
+                tag.textContent = 'git';
+                btn.appendChild(tag);
+            }
+            btn.addEventListener('click', function () { load(entry.path); });
+            listEl.appendChild(btn);
+        }
+    }
+
+    upBtn.addEventListener('click', function () {
+        if (parentPath) load(parentPath);
+    });
+    selectBtn.addEventListener('click', function () {
+        if (activeInput && currentPath) {
+            activeInput.value = currentPath;
+            activeInput.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        close();
+    });
+    modal.addEventListener('click', function (e) {
+        if (e.target === modal || e.target.closest('[data-dir-picker-close]')) close();
+    });
+    document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && modal.classList.contains('open')) close();
+    });
+
+    document.addEventListener('click', function (e) {
+        const trigger = e.target.closest('[data-dir-picker-open]');
+        if (!trigger) return;
+        const group = trigger.closest('.path-input-group');
+        const input = group ? group.querySelector('[data-path-input]') : null;
+        if (input) open(input);
+    });
+})();
+</script>
 
 @endsection

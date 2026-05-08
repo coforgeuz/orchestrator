@@ -15,9 +15,11 @@ use App\Models\Run;
 use App\Models\TaskRun;
 use App\Models\TrackerConfig;
 use App\Support\DefaultSkills;
+use Closure;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
 use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 
@@ -74,7 +76,7 @@ final class ProjectController extends Controller
     public function addPath(Request $request, Project $project): RedirectResponse
     {
         $data = $request->validate([
-            'path' => ['required', 'string'],
+            'path' => ['required', 'string', $this->writableDirectoryRule()],
             'label' => ['nullable', 'string', 'max:255'],
             'is_default' => ['nullable', 'boolean'],
         ]);
@@ -487,6 +489,28 @@ final class ProjectController extends Controller
         )));
 
         return $items !== [] ? $items : null;
+    }
+
+    /**
+     * Validation closure for working-directory paths submitted via the form.
+     *
+     * The path must exist on disk, be a directory, and be writable by the
+     * web user. Worktree creation handles git repos, so we deliberately do
+     * not require a `.git` subdirectory — workers just need a writable cwd.
+     */
+    private function writableDirectoryRule(): Closure
+    {
+        return static function (string $attribute, mixed $value, Closure $fail): void {
+            if (! is_string($value) || $value === '') {
+                $fail('Path must be an existing, writable directory.');
+
+                return;
+            }
+
+            if (! File::exists($value) || ! File::isDirectory($value) || ! is_writable($value)) {
+                $fail('Path must be an existing, writable directory.');
+            }
+        };
     }
 
     private function ensurePathsBelongToProject(Project $project, array $pathIds): void

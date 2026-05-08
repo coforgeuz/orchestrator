@@ -28,11 +28,12 @@ final class FakeLlmDriver implements LlmDriver
         string $userPrompt,
         ?string $workingDirectory = null,
         ?\Closure $onProcessStarted = null,
+        ?\Closure $onChunk = null,
     ): string {
         $this->calls[] = [
             'system' => $systemPrompt,
-            'user'   => $userPrompt,
-            'cwd'    => $workingDirectory,
+            'user' => $userPrompt,
+            'cwd' => $workingDirectory,
         ];
 
         return count($this->responses) > 1

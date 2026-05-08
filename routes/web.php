@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Http\Controllers\Admin\AiDriverController;
 use App\Http\Controllers\Admin\DashboardController;
+use App\Http\Controllers\Admin\FilesystemController;
 use App\Http\Controllers\Admin\LogController;
 use App\Http\Controllers\Admin\ProcessController;
 use App\Http\Controllers\Admin\ProjectController;
@@ -48,6 +49,8 @@ Route::middleware('auth')->prefix('admin')->name('admin.')->group(function (): v
     Route::delete('settings/{setting}', [SettingController::class, 'destroy'])->name('settings.destroy');
     Route::resource('drivers', AiDriverController::class)->except(['show']);
     Route::resource('trackers', TrackerConfigController::class)->except(['show']);
+
+    Route::get('filesystem/browse', [FilesystemController::class, 'browse'])->name('filesystem.browse');
 
     Route::resource('projects', ProjectController::class);
     Route::post('projects/{project}/paths', [ProjectController::class, 'addPath'])->name('projects.paths.store');
