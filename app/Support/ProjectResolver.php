@@ -6,6 +6,7 @@ namespace App\Support;
 
 use App\Models\Agent as AgentModel;
 use App\Models\Project;
+use App\Models\ProjectPath;
 use RuntimeException;
 
 /**
@@ -38,16 +39,27 @@ final class ProjectResolver
      */
     public function resolveForAgent(Project $project, AgentModel $agent): ?string
     {
-        $row = $agent->projectPaths()
-            ->where('project_paths.project_id', $project->id)
-            ->orderBy('project_paths.id')
-            ->first();
+        $row = $this->projectPathForAgent($project, $agent);
 
         if ($row === null) {
             return null;
         }
 
         return $this->expandAndCheck((string) $row->path, $project->name);
+    }
+
+    /**
+     * Same lookup as resolveForAgent() but returns the ProjectPath row
+     * (or null) instead of the expanded string. Callers that need to
+     * derive sibling paths (e.g. WorktreeManager) work off the ProjectPath
+     * model so they share one canonical resolution rule.
+     */
+    public function projectPathForAgent(Project $project, AgentModel $agent): ?ProjectPath
+    {
+        return $agent->projectPaths()
+            ->where('project_paths.project_id', $project->id)
+            ->orderBy('project_paths.id')
+            ->first();
     }
 
     private function expandAndCheck(string $rawPath, string $projectName): string
@@ -68,9 +80,10 @@ final class ProjectResolver
         if (str_starts_with($path, '~/')) {
             $home = (string) (getenv('HOME') ?: posix_getpwuid(posix_getuid())['dir'] ?? '');
             if ($home !== '') {
-                $path = $home . substr($path, 1);
+                $path = $home.substr($path, 1);
             }
         }
+
         return $path;
     }
 }

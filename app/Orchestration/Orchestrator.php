@@ -7,9 +7,12 @@ namespace App\Orchestration;
 use App\Agents\AgentFactory;
 use App\Agents\Role;
 use App\Agents\Roles\ProjectManagerAgent;
+use App\GitHub\BranchNamer;
+use App\GitHub\WorktreeManager;
 use App\Models\Agent as AgentModel;
 use App\Models\AgentMessage;
 use App\Models\Project;
+use App\Models\ProjectPath;
 use App\Models\Run;
 use App\Models\TaskRun;
 use App\Orchestration\Contracts\TaskOrchestrator;
@@ -32,6 +35,8 @@ final class Orchestrator implements TaskOrchestrator
         private readonly PromptComposer $prompts,
         private readonly TrackerRegistry $trackers,
         private readonly DependencyChecker $deps,
+        private readonly WorktreeManager $worktrees,
+        private readonly BranchNamer $branchNamer,
     ) {}
 
     public function startForTask(TaskItem $task, bool $returned, Project $project): Run
@@ -41,13 +46,14 @@ final class Orchestrator implements TaskOrchestrator
         $isWorkerAssignee = $assigneeRole !== null
             && in_array($assigneeRole, Role::plannableRoles(), true);
 
-        // Working dir is the assignee agent's chosen path within this project
-        // when an assignee agent matched; otherwise the PM agent's path (PM
-        // flow); otherwise the project default (legacy fallback). May be null
-        // when the agent is path-less (e.g. delegation-only PM).
-        $workingDir = $assigneeAgent !== null
-            ? $this->projects->resolveForAgent($project, $assigneeAgent)
-            : $this->resolvePmWorkingDir($project);
+        // Working dir is the worktree for this Run when the resolved agent
+        // has a ProjectPath attached; otherwise null (PM/delegation-only
+        // agents). All roles in a Run share the same worktree, so we lock
+        // it in at Run-start and every later step reads Run.working_dir.
+        $projectPath = $this->resolveProjectPathFor($project, $assigneeAgent, $assigneeRole);
+        $workingDir = $projectPath !== null
+            ? $this->ensureWorktree($projectPath, $task)
+            : null;
 
         $activeRun = Run::where('issue_key', $task->id)
             ->where('project_id', $project->id)
@@ -161,26 +167,69 @@ final class Orchestrator implements TaskOrchestrator
         return null;
     }
 
-    private function resolvePmWorkingDir(Project $project): ?string
-    {
-        try {
-            $pmModel = $this->agents->resolveModel($project, Role::ProjectManager);
-            $resolved = $this->projects->resolveForAgent($project, $pmModel);
-            if ($resolved !== null) {
-                return $resolved;
+    /**
+     * Resolve the ProjectPath this Run will operate against. Mirrors the
+     * legacy resolvePmWorkingDir() decision tree but returns the model
+     * instead of the expanded string, so callers can hand it to the
+     * WorktreeManager.
+     *
+     *  1. Worker assignee → that worker's attached path.
+     *  2. PM flow → PM agent's attached path.
+     *  3. Either case with no agent path → project default.
+     *  4. None of the above → null (Run has no cwd).
+     */
+    private function resolveProjectPathFor(
+        Project $project,
+        ?AgentModel $assigneeAgent,
+        ?Role $assigneeRole,
+    ): ?ProjectPath {
+        if ($assigneeAgent !== null) {
+            $row = $this->projects->projectPathForAgent($project, $assigneeAgent);
+            if ($row !== null) {
+                return $row;
             }
-        } catch (Throwable) {
-            // fall through to project-default fallback
         }
 
-        // PM has no path attachment (or no PM on the project): use the
-        // project's default path so the Run still has a cwd for the
-        // eventual PR step. Returns null only if the project itself has
-        // no paths at all.
+        // PM flow (or worker without an attached path): try the PM's path.
         try {
-            return $this->projects->resolve($project);
+            $pmModel = $this->agents->resolveModel($project, Role::ProjectManager);
+            $row = $this->projects->projectPathForAgent($project, $pmModel);
+            if ($row !== null) {
+                return $row;
+            }
         } catch (Throwable) {
-            return null;
+            // fall through to project-default
+        }
+
+        return $project->defaultPath();
+    }
+
+    /**
+     * Create-or-reuse the per-Run worktree for this project path and
+     * return its absolute path. Branch name comes from the canonical
+     * BranchNamer, so the orchestrator and GitHubService agree on
+     * what branch a Run lives on.
+     *
+     * Falls back to the raw project path if worktree creation fails —
+     * an operator-only debugging environment shouldn't be worse off
+     * than before this feature shipped.
+     */
+    private function ensureWorktree(ProjectPath $projectPath, TaskItem $task): string
+    {
+        $branch = $this->branchNamer->name($task->id, $task->title);
+
+        try {
+            return $this->worktrees->create($projectPath, $branch);
+        } catch (Throwable $e) {
+            AiTeamLog::warning('[ai-team] worktree create failed, falling back to project path', [
+                'action' => 'worktree.create.failed',
+                'project_path' => $projectPath->path,
+                'branch' => $branch,
+                'exception' => $e::class,
+                'message' => $e->getMessage(),
+            ]);
+
+            return (string) $projectPath->path;
         }
     }
 
@@ -767,11 +816,19 @@ final class Orchestrator implements TaskOrchestrator
             $task->comments,
         );
 
-        $run->update([
+        // Never overwrite an existing working_dir on resume: it already
+        // points at the Run's per-worktree checkout. Falling back to the
+        // caller's $workingDir would replace that with the agent's raw
+        // project path and trample the worktree contract.
+        $update = [
             'issue_payload' => $payload,
-            'working_dir' => $workingDir,
             'project_id' => $project->id,
-        ]);
+        ];
+        if ((string) $run->working_dir === '' && $workingDir !== null) {
+            $update['working_dir'] = $workingDir;
+        }
+
+        $run->update($update);
     }
 
     private function safeTransition(string $taskId, $tracker, string $status): void

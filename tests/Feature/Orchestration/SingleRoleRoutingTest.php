@@ -4,6 +4,11 @@ declare(strict_types=1);
 
 use App\Agents\AgentFactory;
 use App\Agents\Role;
+use App\Agents\Roles\ProjectManagerAgent;
+use App\AI\Contracts\LlmDriver;
+use App\AI\Contracts\ProviderRegistry;
+use App\GitHub\BranchNamer;
+use App\GitHub\WorktreeManager;
 use App\Models\Agent as AgentModel;
 use App\Models\AgentTrackerIdentity;
 use App\Models\AiDriver;
@@ -20,43 +25,83 @@ use App\Support\ProjectResolver;
 use App\Tasks\Contracts\TaskTracker;
 use App\Tasks\Contracts\TrackerRegistry;
 use App\Tasks\TaskItem;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Queue;
+use Tests\Support\FakeCommandRunner;
 use Tests\Support\FakeLlmDriver;
+use Tests\TestCase;
+
+uses(TestCase::class, RefreshDatabase::class);
 
 function stubTrackerForSingleRole(): TrackerRegistry
 {
-    $tracker = new class implements TaskTracker {
-        public function name(): string { return 'jira'; }
-        public function searchOpenTasks(): array { return []; }
-        public function getTransitions(string $taskId): array { return []; }
+    $tracker = new class implements TaskTracker
+    {
+        public function name(): string
+        {
+            return 'jira';
+        }
+
+        public function searchOpenTasks(): array
+        {
+            return [];
+        }
+
+        public function getTransitions(string $taskId): array
+        {
+            return [];
+        }
+
         public function transition(string $taskId, string $targetStatusName): void {}
+
         public function addComment(string $taskId, string $body, ?Role $author = null): void {}
+
         public function assign(string $taskId, Role $assignee, ?Role $author = null): void {}
+
         public function unassign(string $taskId): void {}
+
         public function removeLabels(string $taskId, array $labels): void {}
-        public function isResolved(string $taskId): bool { return false; }
+
+        public function isResolved(string $taskId): bool
+        {
+            return false;
+        }
     };
-    return new class($tracker) implements TrackerRegistry {
+
+    return new class($tracker) implements TrackerRegistry
+    {
         public function __construct(private TaskTracker $tracker) {}
-        public function for(Project $project): TaskTracker { return $this->tracker; }
-        public function types(): array { return ['jira']; }
+
+        public function for(Project $project): TaskTracker
+        {
+            return $this->tracker;
+        }
+
+        public function types(): array
+        {
+            return ['jira'];
+        }
     };
 }
 
 function makeOrchestratorForSingleRole(): Orchestrator
 {
-    $registry = new class implements \App\AI\Contracts\ProviderRegistry {
-        public function resolve(?string $driverName = null): \App\AI\Contracts\LlmDriver
+    $registry = new class implements ProviderRegistry
+    {
+        public function resolve(?string $driverName = null): LlmDriver
         {
             return new FakeLlmDriver(responses: ['x'], name: 'fake');
         }
     };
+
     return new Orchestrator(
         new AgentFactory($registry),
-        new ProjectResolver(),
-        new PromptComposer(),
+        new ProjectResolver,
+        new PromptComposer,
         stubTrackerForSingleRole(),
-        new DependencyChecker(),
+        new DependencyChecker,
+        new WorktreeManager(new FakeCommandRunner),
+        new BranchNamer,
     );
 }
 
@@ -84,6 +129,7 @@ function setupBackendOnlyProject(string $beAccountId): Project
         'agent_id' => $be->id, 'tracker_config_id' => $tracker->id,
         'email' => 'be@x.com', 'api_token' => 'be-tok', 'account_id' => $beAccountId,
     ]);
+
     return $project;
 }
 
@@ -117,14 +163,15 @@ it('falls back to PM flow when assignee maps to no agent on the project', functi
     $driver = AiDriver::where('name', 'd')->first();
     $pm = AgentModel::create([
         'name' => 'pm', 'role' => Role::ProjectManager->value, 'skill' => 'plan',
-        'class_override' => \App\Agents\Roles\ProjectManagerAgent::class,
+        'class_override' => ProjectManagerAgent::class,
         'driver_id' => $driver->id, 'enabled' => true,
     ]);
     $project->agents()->attach($pm->id);
 
     // Build an orchestrator whose PM returns a single-task plan.
-    $registry = new class implements \App\AI\Contracts\ProviderRegistry {
-        public function resolve(?string $driverName = null): \App\AI\Contracts\LlmDriver
+    $registry = new class implements ProviderRegistry
+    {
+        public function resolve(?string $driverName = null): LlmDriver
         {
             return new FakeLlmDriver(
                 responses: [json_encode(['action' => 'plan', 'plan' => [
@@ -136,10 +183,12 @@ it('falls back to PM flow when assignee maps to no agent on the project', functi
     };
     $orchestrator = new Orchestrator(
         new AgentFactory($registry),
-        new ProjectResolver(),
-        new PromptComposer(),
+        new ProjectResolver,
+        new PromptComposer,
         stubTrackerForSingleRole(),
-        new DependencyChecker(),
+        new DependencyChecker,
+        new WorktreeManager(new FakeCommandRunner),
+        new BranchNamer,
     );
 
     // assigneeAccountId = '' (unassigned / service / unknown) → PM flow.
