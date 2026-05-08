@@ -20,8 +20,17 @@
     100% { box-shadow: 0 0 0 0   rgba(34, 197, 94, 0);   }
 }
 
-.path-input-group { display: flex; gap: 6px; align-items: stretch; }
-.path-input-group input[type="text"] { flex: 1 1 auto; }
+.path-input-group { display: flex; gap: 6px; align-items: stretch; width: 100%; }
+.path-input-group input[type="text"] { flex: 1 1 auto; min-width: 0; width: 100%; }
+.path-input-group .btn { flex: 0 0 auto; white-space: nowrap; }
+
+.paths-table { table-layout: fixed; width: 100%; }
+.paths-table th.col-path  { width: auto; }
+.paths-table th.col-label { width: 220px; }
+.paths-table th.col-default { width: 90px; text-align: center; }
+.paths-table th.col-actions { width: 160px; }
+.paths-table td.col-default { text-align: center; }
+.paths-table input[type="text"] { width: 100%; }
 
 .dir-picker-backdrop {
     position: fixed; inset: 0; background: rgba(15, 23, 42, 0.55);
@@ -136,63 +145,105 @@
 
 {{-- ============= Working directories ============= --}}
 <div class="card">
-    <h2 style="margin-top:0;">Working directories</h2>
+    <div class="card-head">
+        <h2 style="margin:0;">Working directories</h2>
+        <button type="button" class="btn primary" id="paths-add-row">+ Add path</button>
+    </div>
 
     @foreach ($project->paths as $p)
-        <form id="path-{{ $p->id }}" method="POST" action="{{ route('admin.projects.paths.update', [$project, $p]) }}">
-            @csrf @method('PUT')
-        </form>
         <form id="path-del-{{ $p->id }}" method="POST" action="{{ route('admin.projects.paths.destroy', [$project, $p]) }}" onsubmit="return confirm('Remove path?');">
             @csrf @method('DELETE')
         </form>
     @endforeach
 
-    <table>
-        <thead><tr><th>Path</th><th>Label</th><th>Default</th><th></th></tr></thead>
-        <tbody>
-        @forelse ($project->paths as $p)
-            <tr>
-                <td>
-                    <div class="path-input-group">
-                        <input form="path-{{ $p->id }}" type="text" name="path" value="{{ $p->path }}" required data-path-input>
-                        <button type="button" class="btn sm" data-dir-picker-open>Browse…</button>
-                    </div>
-                </td>
-                <td><input form="path-{{ $p->id }}" type="text" name="label" value="{{ $p->label }}"></td>
-                <td><label><input form="path-{{ $p->id }}" type="checkbox" name="is_default" value="1" @checked($p->is_default)> default</label></td>
-                <td class="actions">
-                    <button form="path-{{ $p->id }}" type="submit" class="btn sm primary">Save</button>
-                    <button form="path-del-{{ $p->id }}" type="submit" class="btn sm danger">Remove</button>
-                </td>
-            </tr>
-        @empty
-            <tr><td colspan="4" style="color:#6b7280;">No paths attached.</td></tr>
-        @endforelse
-        </tbody>
-    </table>
+    <form method="POST" action="{{ route('admin.projects.paths.bulk-update', $project) }}" id="paths-bulk-form">
+        @csrf @method('PUT')
+        <table class="paths-table agents-bulk-table">
+            <thead>
+                <tr>
+                    <th class="col-path">Path</th>
+                    <th class="col-label">Label</th>
+                    <th class="col-default">Default</th>
+                    <th class="col-actions"></th>
+                </tr>
+            </thead>
+            <tbody id="paths-tbody">
+            @foreach ($project->paths as $p)
+                <tr>
+                    <td>
+                        <div class="path-input-group">
+                            <input type="text" name="paths[{{ $p->id }}][path]" value="{{ $p->path }}" required data-path-input>
+                            <button type="button" class="btn sm" data-dir-picker-open>Browse…</button>
+                        </div>
+                    </td>
+                    <td><input type="text" name="paths[{{ $p->id }}][label]" value="{{ $p->label }}" placeholder="optional"></td>
+                    <td class="col-default">
+                        <input type="radio" name="default_key" value="{{ $p->id }}" @checked($p->is_default)>
+                    </td>
+                    <td class="actions">
+                        <button form="path-del-{{ $p->id }}" type="submit" class="btn sm danger">Remove</button>
+                    </td>
+                </tr>
+            @endforeach
+            </tbody>
+        </table>
 
-    <form method="POST" action="{{ route('admin.projects.paths.store', $project) }}" style="margin-top:14px;">
-        @csrf
-        <div class="row">
-            <div class="field">
-                <label>Path</label>
-                <div class="path-input-group">
-                    <input type="text" name="path" required placeholder="/abs/path/to/repo" data-path-input>
-                    <button type="button" class="btn" data-dir-picker-open>Browse…</button>
-                </div>
-            </div>
-            <div class="field">
-                <label>Label</label>
-                <input type="text" name="label" placeholder="optional">
-            </div>
-            <div class="field" style="flex:0 0 auto;">
-                <label><input type="checkbox" name="is_default" value="1"> Default</label>
-            </div>
-            <div class="field" style="flex:0 0 auto; align-self:flex-end;">
-                <button type="submit" class="btn primary">Add path</button>
-            </div>
+        <p id="paths-empty" style="color:#6b7280; @if ($project->paths->isNotEmpty()) display:none; @endif">No paths attached — click <em>+ Add path</em> to create one.</p>
+
+        <div class="submit-row" style="margin-top:14px;">
+            <button type="submit" class="btn primary">Save all changes</button>
+            <span class="help" style="margin-left:10px;">Edits all paths, labels, and the default selection at once. New rows are created on save.</span>
         </div>
     </form>
+
+    <template id="paths-new-row-template">
+        <tr data-new-row>
+            <td>
+                <div class="path-input-group">
+                    <input type="text" name="new_paths[__IDX__][path]" required placeholder="/abs/path/to/repo" data-path-input>
+                    <button type="button" class="btn sm" data-dir-picker-open>Browse…</button>
+                </div>
+            </td>
+            <td><input type="text" name="new_paths[__IDX__][label]" placeholder="optional"></td>
+            <td class="col-default">
+                <input type="radio" name="default_key" value="new:__IDX__">
+            </td>
+            <td class="actions">
+                <button type="button" class="btn sm danger" data-remove-new-row>Remove</button>
+            </td>
+        </tr>
+    </template>
+
+    <script>
+    (function () {
+        const addBtn = document.getElementById('paths-add-row');
+        const tbody  = document.getElementById('paths-tbody');
+        const tpl    = document.getElementById('paths-new-row-template');
+        const empty  = document.getElementById('paths-empty');
+        if (!addBtn || !tbody || !tpl) return;
+
+        let counter = 0;
+
+        addBtn.addEventListener('click', function () {
+            const html = tpl.innerHTML.replace(/__IDX__/g, String(counter++));
+            const wrap = document.createElement('tbody');
+            wrap.innerHTML = html.trim();
+            const row = wrap.firstElementChild;
+            tbody.appendChild(row);
+            if (empty) empty.style.display = 'none';
+            const firstInput = row.querySelector('input[type="text"]');
+            if (firstInput) firstInput.focus();
+        });
+
+        tbody.addEventListener('click', function (e) {
+            const btn = e.target.closest('[data-remove-new-row]');
+            if (!btn) return;
+            const row = btn.closest('tr[data-new-row]');
+            if (row) row.remove();
+            if (empty && tbody.children.length === 0) empty.style.display = '';
+        });
+    })();
+    </script>
 </div>
 
 {{-- ============= Agents ============= --}}

@@ -54,6 +54,7 @@ Route::middleware('auth')->prefix('admin')->name('admin.')->group(function (): v
 
     Route::resource('projects', ProjectController::class);
     Route::post('projects/{project}/paths', [ProjectController::class, 'addPath'])->name('projects.paths.store');
+    Route::put('projects/{project}/paths/bulk', [ProjectController::class, 'bulkUpdatePaths'])->name('projects.paths.bulk-update');
     Route::put('projects/{project}/paths/{path}', [ProjectController::class, 'updatePath'])->name('projects.paths.update');
     Route::delete('projects/{project}/paths/{path}', [ProjectController::class, 'removePath'])->name('projects.paths.destroy');
 

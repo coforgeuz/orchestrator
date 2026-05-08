@@ -128,6 +128,81 @@ final class ProjectController extends Controller
         return back()->with('status', 'Path removed.');
     }
 
+    /**
+     * Apply path / label / default edits to every working directory on the
+     * project in a single round-trip from the inline bulk table. Mirrors
+     * `bulkUpdateAgents` so the two sections share the same UX.
+     */
+    public function bulkUpdatePaths(Request $request, Project $project): RedirectResponse
+    {
+        $data = $request->validate([
+            'paths' => ['nullable', 'array'],
+            'paths.*.path' => ['required', 'string', $this->writableDirectoryRule()],
+            'paths.*.label' => ['nullable', 'string', 'max:255'],
+            'new_paths' => ['nullable', 'array'],
+            'new_paths.*.path' => ['required', 'string', $this->writableDirectoryRule()],
+            'new_paths.*.label' => ['nullable', 'string', 'max:255'],
+            'default_key' => ['nullable', 'string'],
+        ]);
+
+        $existingRows = $data['paths'] ?? [];
+        $newRows = $data['new_paths'] ?? [];
+        $defaultKey = $data['default_key'] ?? null;
+
+        $existingIds = array_map('intval', array_keys($existingRows));
+        $owned = $project->paths()->whereIn('id', $existingIds)->get()->keyBy('id');
+
+        $updated = 0;
+        $created = 0;
+
+        DB::transaction(function () use ($project, $existingRows, $newRows, $owned, $defaultKey, &$updated, &$created): void {
+            $resolvedDefaultId = null;
+
+            foreach ($existingRows as $rawId => $row) {
+                $id = (int) $rawId;
+                if (! isset($owned[$id])) {
+                    continue;
+                }
+                $owned[$id]->update([
+                    'path' => $row['path'],
+                    'label' => $row['label'] ?? null,
+                ]);
+                $updated++;
+                if ($defaultKey === (string) $id) {
+                    $resolvedDefaultId = $id;
+                }
+            }
+
+            foreach ($newRows as $rawKey => $row) {
+                $created_path = ProjectPath::create([
+                    'project_id' => $project->id,
+                    'path' => $row['path'],
+                    'label' => $row['label'] ?? null,
+                    'is_default' => false,
+                ]);
+                $created++;
+                if ($defaultKey === 'new:'.$rawKey) {
+                    $resolvedDefaultId = $created_path->id;
+                }
+            }
+
+            if ($resolvedDefaultId !== null) {
+                $project->paths()->where('id', '!=', $resolvedDefaultId)->update(['is_default' => false]);
+                $project->paths()->where('id', $resolvedDefaultId)->update(['is_default' => true]);
+            } else {
+                $project->paths()->update(['is_default' => false]);
+            }
+        });
+
+        $msg = "Saved {$updated} path(s)";
+        if ($created > 0) {
+            $msg .= ", added {$created}";
+        }
+        $msg .= '.';
+
+        return redirect()->route('admin.projects.edit', $project)->with('status', $msg);
+    }
+
     // ---- Agent management (project-scoped, path-level) -----------------
 
     public function attachAgent(Request $request, Project $project): RedirectResponse
