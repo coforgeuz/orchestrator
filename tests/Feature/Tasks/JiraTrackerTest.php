@@ -53,7 +53,7 @@ it('searches and maps Jira issues to TaskItem DTOs', function (): void {
     expect($items[0]->id)->toBe('TODO-1');
     expect($items[0]->projectId)->toBe('TODO');
     expect($items[0]->priority)->toBe('Low');
-    expect($items[0]->changeFingerprint)->toBe('2026-05-04T10:00:00.000+0000|labels:');
+    expect($items[0]->changeFingerprint)->toBe('2026-05-04T10:00:00.000+0000|updated:|labels:');
     expect($items[0]->tracker)->toBe('jira');
 
     Http::assertSent(fn (Request $r) => $r->hasHeader('Authorization')
