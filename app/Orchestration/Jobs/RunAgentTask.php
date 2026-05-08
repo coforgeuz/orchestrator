@@ -8,6 +8,7 @@ use App\Agents\AgentFactory;
 use App\Agents\Outputs\OutputParser;
 use App\Agents\Role;
 use App\Models\AgentMessage;
+use App\Models\Project;
 use App\Models\Run;
 use App\Models\TaskRun;
 use App\Orchestration\DependencyChecker;
@@ -24,6 +25,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Str;
 use InvalidArgumentException;
 use RuntimeException;
 use Throwable;
@@ -469,11 +471,16 @@ final class RunAgentTask implements ShouldQueue
     }
 
     /**
-     * The current agent has asked another role to step in. Mark the
-     * agent's TaskRun as awaiting_delegation, post a comment, and
-     * reassign the ticket to the target role's tracker user. The
-     * orchestrator will spawn the delegate's TaskRun the next time
-     * the poller picks the (reassigned) ticket up.
+     * The current agent has asked another role to step in. Spawn the
+     * delegate's TaskRun directly and dispatch it — no tracker round-trip,
+     * no Run pause. The delegator goes into AWAITING_DELEGATION until the
+     * delegate completes; returnToDelegator() then flips it back to PENDING
+     * inline.
+     *
+     * If the requested target role has no enabled agent on this project,
+     * fall back to the parse-retry pattern: re-engage the SAME agent with
+     * the list of agents actually available on this project so it can
+     * pick a real target (or complete the work itself).
      */
     private function pauseForDelegation(
         TaskRun $task,
@@ -483,9 +490,25 @@ final class RunAgentTask implements ShouldQueue
         string $question,
         TrackerRegistry $trackers,
     ): void {
+        $project = $run->project;
+
+        if ($project === null || ! $this->projectHasEnabledAgentForRole($project, $target)) {
+            $this->retryDelegationWithUnavailableTarget($task, $run, $output, $target, $project);
+
+            return;
+        }
+
         $role = Role::from($task->role);
-        $prefix = $role->commentPrefix();
-        $body = "{$prefix} Delegating subtask {$task->task_id} ({$task->title}) to {$target->value}:\n\n{$question}";
+
+        $delegate = TaskRun::create([
+            'run_id' => $run->id,
+            'task_id' => $target->value.'-d-'.Str::random(4),
+            'role' => $target->value,
+            'title' => 'Delegated from '.$role->value.': '.$task->title,
+            'description' => $question,
+            'depends_on' => [],
+            'delegated_from_task_run_id' => $task->id,
+        ]);
 
         $task->update([
             'status' => TaskRun::STATUS_AWAITING_DELEGATION,
@@ -495,64 +518,119 @@ final class RunAgentTask implements ShouldQueue
             'finished_at' => null,
         ]);
 
-        $run->update(['status' => Run::STATUS_PAUSED]);
+        AgentMessage::create([
+            'run_id' => $run->id,
+            'task_run_id' => $task->id,
+            'author' => 'system',
+            'body' => "{$role->value} delegated to {$target->value} (delegate task #{$delegate->id} dispatched).\n\n{$question}",
+        ]);
+
+        AiTeamLog::info("[ai-team] inline delegation dispatched by {$role->value} → {$target->value}", [
+            'action' => 'delegation.dispatched',
+            'run_id' => $run->id,
+            'issue_key' => $run->issue_key,
+            'task_run_id' => $task->id,
+            'delegate_task_run_id' => $delegate->id,
+            'role' => $role->value,
+            'to' => $target->value,
+            'question' => mb_substr($question, 0, 500),
+        ]);
+
+        self::dispatch($delegate->id);
+    }
+
+    private function projectHasEnabledAgentForRole(Project $project, Role $role): bool
+    {
+        return $project->agents()
+            ->where('role', $role->value)
+            ->where('agents.enabled', true)
+            ->exists();
+    }
+
+    /**
+     * Delegation target had no enabled agent on this project. Re-engage
+     * the same agent with the list of agents that ARE on this project so
+     * it can pick a valid target (or change action to 'complete'). Mirrors
+     * retryAfterParseFailure: PENDING + dispatch, capped by parse_retries.
+     */
+    private function retryDelegationWithUnavailableTarget(
+        TaskRun $task,
+        Run $run,
+        string $rawOutput,
+        Role $target,
+        ?Project $project,
+    ): void {
+        $available = [];
+        if ($project !== null) {
+            $available = $project->agents()
+                ->where('agents.enabled', true)
+                ->pluck('role')
+                ->unique()
+                ->reject(static fn ($r) => $r === $task->role || $r === Role::ProjectManager->value)
+                ->values()
+                ->all();
+        }
+
+        $max = max(0, Settings::int('worker_parse_retries_max', 3));
+        $retries = (int) ($task->parse_retries ?? 0) + 1;
+
+        if ($retries > $max) {
+            $task->update([
+                'status' => TaskRun::STATUS_FAILED,
+                'output' => "[delegation rejected after {$max} retries] target_role '{$target->value}' has no enabled agent on this project. Available: ".(implode(', ', $available) ?: '<none>')."\n\nLast raw output:\n".$rawOutput,
+                'cli_pid' => null,
+                'parse_retries' => $retries,
+                'finished_at' => now(),
+            ]);
+
+            AiTeamLog::error('[ai-team] worker exhausted delegation retries', [
+                'action' => 'delegation.exhausted',
+                'run_id' => $run->id,
+                'issue_key' => $run->issue_key,
+                'task_run_id' => $task->id,
+                'role' => $task->role,
+                'target' => $target->value,
+                'available' => $available,
+            ]);
+
+            return;
+        }
+
+        $list = $available === [] ? '<none — complete the work yourself>' : implode(', ', $available);
+        $feedback = "Delegation rejected: target_role '{$target->value}' has no enabled agent on this project.\n\n"
+            ."Available roles on this project: {$list}.\n\n"
+            .'Either re-emit needs_delegation with target_role set to one of the available roles, '
+            ."or change action to 'complete' and finish the work yourself.";
 
         AgentMessage::create([
             'run_id' => $run->id,
             'task_run_id' => $task->id,
             'author' => 'system',
-            'body' => "Run paused: {$role->value} delegated to {$target->value}.\n\n{$question}",
+            'body' => "[delegation_feedback] {$feedback}",
         ]);
 
-        $project = $run->project;
-        if ($project === null) {
-            return;
-        }
+        $task->update([
+            'status' => TaskRun::STATUS_PENDING,
+            'output' => $rawOutput,
+            'cli_pid' => null,
+            'parse_retries' => $retries,
+            'started_at' => null,
+            'finished_at' => null,
+        ]);
 
-        $tracker = $trackers->for($project);
-        try {
-            $tracker->addComment($run->issue_key, $body, $role);
-            AiTeamLog::info("[ai-team] delegation requested by {$role->value} → {$target->value}", [
-                'action' => 'delegation.requested',
-                'run_id' => $run->id,
-                'issue_key' => $run->issue_key,
-                'task_run_id' => $task->id,
-                'role' => $role->value,
-                'to' => $target->value,
-                'question' => mb_substr($question, 0, 500),
-            ]);
-        } catch (Throwable $e) {
-            AiTeamLog::warning(
-                "[ai-team] failed to post delegation on {$run->issue_key}: {$e->getMessage()}",
-                [
-                    'action' => 'comment.failed',
-                    'run_id' => $run->id,
-                    'issue_key' => $run->issue_key,
-                    'task_run_id' => $task->id,
-                    'role' => $role->value,
-                    'exception' => $e::class,
-                ]
-            );
-        }
+        AiTeamLog::warning('[ai-team] delegation target unavailable, retrying', [
+            'action' => 'delegation.retry',
+            'run_id' => $run->id,
+            'issue_key' => $run->issue_key,
+            'task_run_id' => $task->id,
+            'role' => $task->role,
+            'target' => $target->value,
+            'available' => $available,
+            'attempt' => $retries,
+            'max' => $max,
+        ]);
 
-        try {
-            $tracker->assign($run->issue_key, $target, $role);
-            AiTeamLog::info('[ai-team] delegation reassigned ticket', [
-                'action' => 'task.assigned',
-                'run_id' => $run->id,
-                'issue_key' => $run->issue_key,
-                'role' => $target->value,
-                'from' => $role->value,
-            ]);
-        } catch (Throwable $e) {
-            AiTeamLog::warning("[ai-team] failed to reassign {$run->issue_key} for delegation: {$e->getMessage()}", [
-                'action' => 'task.assign.failed',
-                'run_id' => $run->id,
-                'issue_key' => $run->issue_key,
-                'role' => $target->value,
-                'exception' => $e::class,
-            ]);
-        }
+        self::dispatch($task->id);
     }
 
     /**
@@ -753,10 +831,11 @@ final class RunAgentTask implements ShouldQueue
     }
 
     /**
-     * Called when a delegate-mode TaskRun completes. Reassigns the Jira
-     * ticket back to the delegator's role so the poller picks it up
-     * and the orchestrator can resume the delegator with the delegate's
-     * output now available in agent_messages.
+     * Called when a delegate-mode TaskRun completes. Resumes the delegator
+     * inline — flips it back to PENDING and dispatches it directly so the
+     * dispatcher re-runs it with the delegate's output now visible in
+     * agent_messages. No tracker reassignment: delegation is fully
+     * orchestrated in-process.
      */
     private function returnToDelegator(TaskRun $delegate, Run $run, TrackerRegistry $trackers): void
     {
@@ -765,43 +844,36 @@ final class RunAgentTask implements ShouldQueue
             return;
         }
 
-        $delegatorRole = Role::tryFrom($delegator->role);
-        if ($delegatorRole === null) {
+        if (Role::tryFrom($delegator->role) === null) {
             return;
         }
-
-        $project = $run->project;
-        if ($project === null) {
-            return;
-        }
-
-        $tracker = $trackers->for($project);
 
         AgentMessage::create([
             'run_id' => $run->id,
             'task_run_id' => $delegator->id,
             'author' => 'system',
-            'body' => "Delegate {$delegate->role} finished — handing back to {$delegator->role}.",
+            'body' => "Delegate {$delegate->role} finished — resuming {$delegator->role}.",
         ]);
 
-        try {
-            $tracker->assign($run->issue_key, $delegatorRole, Role::from($delegate->role));
-            AiTeamLog::info('[ai-team] delegate returning ticket to delegator', [
-                'action' => 'delegate.returned',
-                'run_id' => $run->id,
-                'issue_key' => $run->issue_key,
-                'role' => $delegator->role,
-                'from' => $delegate->role,
-            ]);
-        } catch (Throwable $e) {
-            AiTeamLog::warning("[ai-team] failed to return {$run->issue_key} to delegator: {$e->getMessage()}", [
-                'action' => 'task.assign.failed',
-                'run_id' => $run->id,
-                'issue_key' => $run->issue_key,
-                'role' => $delegator->role,
-                'exception' => $e::class,
-            ]);
-        }
+        $delegator->update([
+            'status' => TaskRun::STATUS_PENDING,
+            'delegated_to_role' => null,
+            'delegation_question' => null,
+            'started_at' => null,
+            'finished_at' => null,
+        ]);
+
+        AiTeamLog::info('[ai-team] delegate finished, resuming delegator inline', [
+            'action' => 'delegator.resumed_inline',
+            'run_id' => $run->id,
+            'issue_key' => $run->issue_key,
+            'task_run_id' => $delegator->id,
+            'delegate_task_run_id' => $delegate->id,
+            'role' => $delegator->role,
+            'from' => $delegate->role,
+        ]);
+
+        self::dispatch($delegator->id);
     }
 
     private function truncateOutput(string $output): string
