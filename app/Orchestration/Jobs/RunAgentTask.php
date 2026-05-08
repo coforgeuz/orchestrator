@@ -7,6 +7,9 @@ namespace App\Orchestration\Jobs;
 use App\Agents\AgentFactory;
 use App\Agents\Outputs\OutputParser;
 use App\Agents\Role;
+use App\GitHub\BranchNamer;
+use App\GitHub\WorktreeManager;
+use App\Models\Agent as AgentModel;
 use App\Models\AgentMessage;
 use App\Models\Project;
 use App\Models\Run;
@@ -51,6 +54,8 @@ final class RunAgentTask implements ShouldQueue
         TrackerRegistry $trackers,
         OutputParser $parser,
         ProjectResolver $projects,
+        WorktreeManager $worktrees,
+        BranchNamer $branchNamer,
     ): void {
         /** @var TaskRun|null $task */
         $task = TaskRun::find($this->taskRunId);
@@ -123,14 +128,21 @@ final class RunAgentTask implements ShouldQueue
             $agentModel = $agents->resolveModel($project, $task->role);
             $agent = $agents->build($project, $agentModel);
 
-            // All agents in a Run share the Run's worktree — the per-Run
-            // checkout the orchestrator created at Run-start. We only fall
-            // back to the agent's own path when the Run was created with
-            // no working dir (PM/delegation-only flows that never touch
-            // disk).
-            $workingDir = (string) $run->working_dir !== ''
-                ? $run->working_dir
-                : $projects->resolveForAgent($project, $agentModel);
+            // Each TaskRun runs in a worktree scoped to ITS agent's project
+            // path. When a Run has agents on different paths (multi-repo),
+            // we end up with one worktree per path on the same branch — so
+            // each agent's changes and PR target the correct repo. We fall
+            // back to Run.working_dir when the agent has no path attached
+            // (delegation-only roles), so PM-style runs still have a cwd.
+            $workingDir = $this->resolveTaskWorkingDir(
+                $task,
+                $run,
+                $project,
+                $agentModel,
+                $projects,
+                $worktrees,
+                $branchNamer,
+            );
 
             AiTeamLog::info('[ai-team] worker executing agent', [
                 'action' => 'agent.executing',
@@ -264,6 +276,75 @@ final class RunAgentTask implements ShouldQueue
         }
 
         $this->maybeFinalise($task->run);
+    }
+
+    /**
+     * Pick the cwd for this TaskRun. Order of preference:
+     *
+     *   1. The TaskRun's own previously-recorded working_dir (idempotent
+     *      re-runs/parse retries land here unchanged).
+     *   2. A worktree at <agent's project path>/.team/worktrees/<branch>,
+     *      created on demand. Multiple TaskRuns sharing the same path
+     *      reuse the same worktree (idempotent in WorktreeManager).
+     *   3. Run.working_dir (the path the orchestrator picked at Run start
+     *      for the assignee/PM/default).
+     *   4. ProjectResolver fallback for the agent (raw project path with
+     *      no worktree) — keeps legacy behaviour when neither path nor
+     *      branch can be derived.
+     *
+     * The resolved value is persisted on the TaskRun so FinalizeRun and
+     * the cleanup sweeps can find every worktree the run touched.
+     */
+    private function resolveTaskWorkingDir(
+        TaskRun $task,
+        Run $run,
+        Project $project,
+        AgentModel $agentModel,
+        ProjectResolver $projects,
+        WorktreeManager $worktrees,
+        BranchNamer $branchNamer,
+    ): ?string {
+        if ((string) $task->working_dir !== '') {
+            return (string) $task->working_dir;
+        }
+
+        $resolved = null;
+
+        $projectPath = $projects->projectPathForAgent($project, $agentModel);
+        if ($projectPath !== null) {
+            $title = (string) ($run->issue_payload['title'] ?? '');
+            $branch = $branchNamer->name($run->issue_key, $title);
+
+            try {
+                $resolved = $worktrees->create($projectPath, $branch);
+            } catch (Throwable $e) {
+                AiTeamLog::warning('[ai-team] worker worktree create failed, falling back', [
+                    'action' => 'worktree.create.failed',
+                    'run_id' => $run->id,
+                    'task_run_id' => $task->id,
+                    'role' => $task->role,
+                    'project_path' => $projectPath->path,
+                    'branch' => $branch,
+                    'exception' => $e::class,
+                    'message' => $e->getMessage(),
+                ]);
+                $resolved = (string) $projectPath->path;
+            }
+        }
+
+        if ($resolved === null && (string) $run->working_dir !== '') {
+            $resolved = (string) $run->working_dir;
+        }
+
+        if ($resolved === null) {
+            $resolved = $projects->resolveForAgent($project, $agentModel);
+        }
+
+        if ($resolved !== null && $resolved !== '') {
+            $task->forceFill(['working_dir' => $resolved])->saveQuietly();
+        }
+
+        return $resolved;
     }
 
     private function dispatchReadyDependents(TaskRun $justFinished, DependencyChecker $deps): void

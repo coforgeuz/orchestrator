@@ -10,12 +10,17 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Run extends Model
 {
-    public const STATUS_PENDING   = 'pending';
-    public const STATUS_RUNNING   = 'running';
+    public const STATUS_PENDING = 'pending';
+
+    public const STATUS_RUNNING = 'running';
+
     public const STATUS_COMPLETED = 'completed';
-    public const STATUS_FAILED    = 'failed';
-    public const STATUS_PAUSED    = 'paused';
-    public const STATUS_STOPPED   = 'stopped';
+
+    public const STATUS_FAILED = 'failed';
+
+    public const STATUS_PAUSED = 'paused';
+
+    public const STATUS_STOPPED = 'stopped';
 
     protected $fillable = [
         'issue_key',
@@ -26,12 +31,14 @@ class Run extends Model
         'plan',
         'summary',
         'pr_url',
+        'pr_urls',
         'stop_requested_at',
     ];
 
     protected $casts = [
-        'issue_payload'     => 'array',
-        'plan'              => 'array',
+        'issue_payload' => 'array',
+        'plan' => 'array',
+        'pr_urls' => 'array',
         'stop_requested_at' => 'datetime',
     ];
 

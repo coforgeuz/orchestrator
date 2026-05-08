@@ -29,41 +29,72 @@ final class MergedWorktreeCleaner
     {
         $candidates = Run::query()
             ->where('project_id', $project->id)
-            ->whereNotNull('pr_url')
-            ->whereNotNull('working_dir')
+            ->where(function ($q): void {
+                $q->whereNotNull('pr_urls')
+                    ->orWhere(function ($q): void {
+                        $q->whereNotNull('pr_url')
+                            ->whereNotNull('working_dir');
+                    });
+            })
             ->get();
 
         foreach ($candidates as $run) {
-            $path = (string) $run->working_dir;
-            if ($path === '' || ! is_dir($path)) {
-                continue;
-            }
-
-            try {
-                if (! $this->isMerged((string) $run->pr_url, $path)) {
+            foreach ($this->pathPrPairs($run) as [$path, $prUrl]) {
+                if ($path === '' || ! is_dir($path)) {
                     continue;
                 }
 
-                $this->worktrees->remove($path);
+                try {
+                    if (! $this->isMerged($prUrl, $path)) {
+                        continue;
+                    }
 
-                AiTeamLog::info('[ai-team] merged worktree removed', [
-                    'action' => 'worktree.merged.removed',
-                    'run_id' => $run->id,
-                    'issue_key' => $run->issue_key,
-                    'pr_url' => $run->pr_url,
-                    'path' => $path,
-                ]);
-            } catch (Throwable $e) {
-                AiTeamLog::warning('[ai-team] merged worktree sweep failed', [
-                    'action' => 'worktree.merged.sweep.failed',
-                    'run_id' => $run->id,
-                    'issue_key' => $run->issue_key,
-                    'pr_url' => $run->pr_url,
-                    'path' => $path,
-                    'exception' => $e::class,
-                    'message' => $e->getMessage(),
-                ]);
+                    $this->worktrees->remove($path);
+
+                    AiTeamLog::info('[ai-team] merged worktree removed', [
+                        'action' => 'worktree.merged.removed',
+                        'run_id' => $run->id,
+                        'issue_key' => $run->issue_key,
+                        'pr_url' => $prUrl,
+                        'path' => $path,
+                    ]);
+                } catch (Throwable $e) {
+                    AiTeamLog::warning('[ai-team] merged worktree sweep failed', [
+                        'action' => 'worktree.merged.sweep.failed',
+                        'run_id' => $run->id,
+                        'issue_key' => $run->issue_key,
+                        'pr_url' => $prUrl,
+                        'path' => $path,
+                        'exception' => $e::class,
+                        'message' => $e->getMessage(),
+                    ]);
+                }
             }
+        }
+    }
+
+    /**
+     * Yield every (worktree path, PR URL) pair this Run is responsible for.
+     * Multi-repo runs store the full mapping in `pr_urls`; older single-PR
+     * rows are matched on legacy `working_dir` + `pr_url` columns.
+     *
+     * @return iterable<array{0:string,1:string}>
+     */
+    private function pathPrPairs(Run $run): iterable
+    {
+        $map = $run->pr_urls;
+        if (is_array($map) && $map !== []) {
+            foreach ($map as $path => $prUrl) {
+                yield [(string) $path, (string) $prUrl];
+            }
+
+            return;
+        }
+
+        $path = (string) $run->working_dir;
+        $prUrl = (string) $run->pr_url;
+        if ($path !== '' && $prUrl !== '') {
+            yield [$path, $prUrl];
         }
     }
 
