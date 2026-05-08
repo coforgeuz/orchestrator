@@ -8,6 +8,7 @@ use App\Agents\Roles\ProjectManagerAgent;
 use App\AI\Contracts\LlmDriver;
 use App\AI\Contracts\ProviderRegistry;
 use App\GitHub\BranchNamer;
+use App\GitHub\MergedWorktreeCleaner;
 use App\GitHub\WorktreeManager;
 use App\Models\Agent as AgentModel;
 use App\Models\AgentMessage;
@@ -25,13 +26,9 @@ use App\Support\ProjectResolver;
 use App\Tasks\Contracts\TaskTracker;
 use App\Tasks\Contracts\TrackerRegistry;
 use App\Tasks\TaskItem;
-use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Queue;
 use Tests\Support\FakeCommandRunner;
 use Tests\Support\FakeLlmDriver;
-use Tests\TestCase;
-
-uses(TestCase::class, RefreshDatabase::class);
 
 function makeStubTrackerRegistry(): TrackerRegistry
 {
@@ -115,14 +112,18 @@ function makeOrchestratorWithPmResponse(string $pmJson): Orchestrator
         }
     };
 
+    $runner = new FakeCommandRunner;
+    $worktrees = new WorktreeManager($runner);
+
     return new Orchestrator(
         new AgentFactory($registry),
         new ProjectResolver,
         new PromptComposer,
         makeStubTrackerRegistry(),
         new DependencyChecker,
-        new WorktreeManager(new FakeCommandRunner),
+        $worktrees,
         new BranchNamer,
+        new MergedWorktreeCleaner($runner, $worktrees),
     );
 }
 
@@ -155,7 +156,7 @@ it('creates a Run scoped to the project and persists the payload', function (): 
     expect(Run::count())->toBe(1);
     expect($run->project_id)->toBe($project->id);
     // working_dir is now a per-Run worktree path sibling to the project path.
-    expect($run->working_dir)->toStartWith(sys_get_temp_dir().'-worktrees'.DIRECTORY_SEPARATOR);
+    expect($run->working_dir)->toStartWith(sys_get_temp_dir().DIRECTORY_SEPARATOR.'.team'.DIRECTORY_SEPARATOR.'worktrees'.DIRECTORY_SEPARATOR);
     expect($run->status)->toBe(Run::STATUS_RUNNING);
 });
 

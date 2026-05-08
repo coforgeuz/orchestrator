@@ -8,6 +8,7 @@ use App\Agents\Roles\ProjectManagerAgent;
 use App\AI\Contracts\LlmDriver;
 use App\AI\Contracts\ProviderRegistry;
 use App\GitHub\BranchNamer;
+use App\GitHub\MergedWorktreeCleaner;
 use App\GitHub\WorktreeManager;
 use App\Models\Agent as AgentModel;
 use App\Models\AgentTrackerIdentity;
@@ -25,13 +26,9 @@ use App\Support\ProjectResolver;
 use App\Tasks\Contracts\TaskTracker;
 use App\Tasks\Contracts\TrackerRegistry;
 use App\Tasks\TaskItem;
-use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Queue;
 use Tests\Support\FakeCommandRunner;
 use Tests\Support\FakeLlmDriver;
-use Tests\TestCase;
-
-uses(TestCase::class, RefreshDatabase::class);
 
 function stubTrackerForSingleRole(): TrackerRegistry
 {
@@ -94,14 +91,18 @@ function makeOrchestratorForSingleRole(): Orchestrator
         }
     };
 
+    $runner = new FakeCommandRunner;
+    $worktrees = new WorktreeManager($runner);
+
     return new Orchestrator(
         new AgentFactory($registry),
         new ProjectResolver,
         new PromptComposer,
         stubTrackerForSingleRole(),
         new DependencyChecker,
-        new WorktreeManager(new FakeCommandRunner),
+        $worktrees,
         new BranchNamer,
+        new MergedWorktreeCleaner($runner, $worktrees),
     );
 }
 
@@ -181,14 +182,17 @@ it('falls back to PM flow when assignee maps to no agent on the project', functi
             );
         }
     };
+    $runner = new FakeCommandRunner;
+    $worktrees = new WorktreeManager($runner);
     $orchestrator = new Orchestrator(
         new AgentFactory($registry),
         new ProjectResolver,
         new PromptComposer,
         stubTrackerForSingleRole(),
         new DependencyChecker,
-        new WorktreeManager(new FakeCommandRunner),
+        $worktrees,
         new BranchNamer,
+        new MergedWorktreeCleaner($runner, $worktrees),
     );
 
     // assigneeAccountId = '' (unassigned / service / unknown) → PM flow.

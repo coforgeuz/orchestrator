@@ -218,23 +218,38 @@ final class FinalizeRun implements ShouldQueue
             'pr_url' => $prUrl,
         ]);
 
-        $this->cleanupWorktree($run, $worktrees);
+        $this->cleanupWorktree($run, $worktrees, $prUrl !== null);
     }
 
     /**
      * Tear down the per-Run worktree on a successful finalisation.
-     * Failures (any task in this run hit STATUS_FAILED) keep the
-     * worktree on disk so an operator can inspect what the agents
-     * left behind; we just log the path so it's findable.
      *
-     * Only cleans up paths that look like worktrees we created (sibling
-     * directory under `*-worktrees/`). A Run still on the canonical
+     * Behaviour:
+     *  - PR was opened → retain on disk until the PR is merged. A future
+     *    run for the same project will sweep merged worktrees.
+     *  - Any task failed → retain so operators can inspect what's left.
+     *  - Otherwise (no PR opened, no failures) → remove now.
+     *
+     * Only cleans up paths that look like worktrees we created (under
+     * `<repo>/.team/worktrees/<branch>`). A Run still on the canonical
      * project path is left alone.
      */
-    private function cleanupWorktree(Run $run, WorktreeManager $worktrees): void
+    private function cleanupWorktree(Run $run, WorktreeManager $worktrees, bool $prOpened): void
     {
         $path = (string) $run->working_dir;
         if ($path === '' || ! $this->isWorktreePath($path)) {
+            return;
+        }
+
+        if ($prOpened) {
+            AiTeamLog::info('[ai-team] worktree retained until PR is merged', [
+                'action' => 'worktree.retained',
+                'run_id' => $run->id,
+                'issue_key' => $run->issue_key,
+                'path' => $path,
+                'reason' => 'pr_open',
+            ]);
+
             return;
         }
 
@@ -248,6 +263,7 @@ final class FinalizeRun implements ShouldQueue
                 'run_id' => $run->id,
                 'issue_key' => $run->issue_key,
                 'path' => $path,
+                'reason' => 'task_failure',
             ]);
 
             return;
@@ -275,9 +291,10 @@ final class FinalizeRun implements ShouldQueue
 
     private function isWorktreePath(string $path): bool
     {
-        $parent = basename(dirname($path));
+        $normalised = str_replace('\\', '/', $path);
+        $needle = '/'.WorktreeManager::ROOT_DIR_NAME.'/';
 
-        return str_ends_with($parent, '-worktrees');
+        return str_contains($normalised, $needle);
     }
 
     /**

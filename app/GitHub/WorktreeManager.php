@@ -11,16 +11,23 @@ use RuntimeException;
 /**
  * Creates and removes git worktrees that scope a Run to its own checkout.
  *
- * Each Run gets a sibling directory next to the canonical ProjectPath:
- *   /srv/projects/foo            → repo
- *   /srv/projects/foo-worktrees/ → worktree root for that repo
- *   /srv/projects/foo-worktrees/<branch>  → one worktree per branch (Run)
+ * Each Run gets a directory under `.team/worktrees/` inside the canonical
+ * ProjectPath:
+ *   /srv/projects/foo                          → repo
+ *   /srv/projects/foo/.team/worktrees/         → worktree root for that repo
+ *   /srv/projects/foo/.team/worktrees/<branch> → one worktree per branch (Run)
+ *
+ * Because `.team/` lives inside the working tree of the main repo, we add
+ * it to `.git/info/exclude` (local, untracked) so the worktree directories
+ * don't show up as untracked content in the parent repo.
  *
  * Plumbing-only: no decisions about when/why a worktree should exist live
  * here; that's the caller's job.
  */
 final class WorktreeManager
 {
+    public const ROOT_DIR_NAME = '.team/worktrees';
+
     public function __construct(
         private readonly CommandRunner $runner,
     ) {}
@@ -43,6 +50,7 @@ final class WorktreeManager
 
         $worktreePath = $this->pathFor($projectPath, $branch);
         $this->ensureRoot(dirname($worktreePath));
+        $this->ensureLocalExclude($repo);
 
         // Reuse an existing checkout — covers re-runs of the same Run as
         // well as crash-recovery where the worktree survived a failure.
@@ -121,7 +129,35 @@ final class WorktreeManager
 
     private function rootFor(string $repo): string
     {
-        return $repo.'-worktrees';
+        return $repo.DIRECTORY_SEPARATOR.self::ROOT_DIR_NAME;
+    }
+
+    /**
+     * Add `.team/` to the repo's local-only exclude file so the on-disk
+     * worktree directories don't appear as untracked in the parent repo.
+     * Local exclude is per-clone and never committed, so it doesn't
+     * dirty the user's tracked `.gitignore`.
+     */
+    private function ensureLocalExclude(string $repo): void
+    {
+        $excludeFile = $repo.'/.git/info/exclude';
+        if (! is_file($excludeFile)) {
+            // Bare repo, submodule, or unusual layout — skip silently.
+            return;
+        }
+
+        $entry = '.team/';
+        $contents = (string) @file_get_contents($excludeFile);
+
+        $lines = preg_split('/\R/', $contents) ?: [];
+        foreach ($lines as $line) {
+            if (trim($line) === $entry) {
+                return;
+            }
+        }
+
+        $append = (str_ends_with($contents, "\n") || $contents === '') ? '' : "\n";
+        @file_put_contents($excludeFile, $append.$entry."\n", FILE_APPEND);
     }
 
     private function ensureRoot(string $root): void

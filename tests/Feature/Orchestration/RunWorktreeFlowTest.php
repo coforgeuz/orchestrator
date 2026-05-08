@@ -9,6 +9,7 @@ use App\AI\Contracts\LlmDriver;
 use App\AI\Contracts\ProviderRegistry;
 use App\GitHub\BranchNamer;
 use App\GitHub\GitHubService;
+use App\GitHub\MergedWorktreeCleaner;
 use App\GitHub\ProcessCommandRunner;
 use App\GitHub\WorktreeManager;
 use App\Models\Agent as AgentModel;
@@ -26,13 +27,9 @@ use App\Support\ProjectResolver;
 use App\Tasks\Contracts\TaskTracker;
 use App\Tasks\Contracts\TrackerRegistry;
 use App\Tasks\TaskItem;
-use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Queue;
 use Symfony\Component\Process\Process;
 use Tests\Support\FakeLlmDriver;
-use Tests\TestCase;
-
-uses(TestCase::class, RefreshDatabase::class);
 
 function bootTempRepo(): string
 {
@@ -52,7 +49,6 @@ function bootTempRepo(): string
 
     register_shutdown_function(static function () use ($base): void {
         (new Process(['rm', '-rf', $base]))->run();
-        (new Process(['rm', '-rf', $base.'-worktrees']))->run();
     });
 
     return $base;
@@ -151,14 +147,18 @@ function flowOrchestrator(): Orchestrator
         }
     };
 
+    $runner = new ProcessCommandRunner;
+    $worktrees = new WorktreeManager($runner);
+
     return new Orchestrator(
         new AgentFactory($registry),
         new ProjectResolver,
         new PromptComposer,
         flowStubTrackerRegistry(),
         new DependencyChecker,
-        new WorktreeManager(new ProcessCommandRunner),
+        $worktrees,
         new BranchNamer,
+        new MergedWorktreeCleaner($runner, $worktrees),
     );
 }
 
@@ -186,7 +186,7 @@ it('creates a worktree at the sibling path and stores its path on the Run', func
 
     $run = flowOrchestrator()->startForTask(flowTaskItem(), returned: false, project: $project);
 
-    $expectedRoot = $repo.'-worktrees';
+    $expectedRoot = $repo.DIRECTORY_SEPARATOR.'.team'.DIRECTORY_SEPARATOR.'worktrees';
 
     expect($run->working_dir)->toStartWith($expectedRoot.DIRECTORY_SEPARATOR);
     expect(is_dir($run->working_dir))->toBeTrue();

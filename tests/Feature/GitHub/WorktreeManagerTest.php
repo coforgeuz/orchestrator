@@ -7,11 +7,7 @@ use App\GitHub\WorktreeManager;
 use App\Models\Project;
 use App\Models\ProjectPath;
 use App\Models\TrackerConfig;
-use Illuminate\Foundation\Testing\RefreshDatabase;
 use Symfony\Component\Process\Process;
-use Tests\TestCase;
-
-uses(TestCase::class, RefreshDatabase::class);
 
 /**
  * Spin up an isolated git repo on disk so we can drive WorktreeManager
@@ -38,10 +34,6 @@ function makeTempGitRepo(): string
     register_shutdown_function(static function () use ($base): void {
         if (is_dir($base)) {
             (new Process(['rm', '-rf', $base]))->run();
-        }
-        $sibling = $base.'-worktrees';
-        if (is_dir($sibling)) {
-            (new Process(['rm', '-rf', $sibling]))->run();
         }
     });
 
@@ -71,7 +63,7 @@ it('creates a worktree at the deterministic sibling path with a fresh branch', f
 
     $path = $manager->create($projectPath, 'todo-1-do-thing');
 
-    expect($path)->toBe($repo.'-worktrees'.DIRECTORY_SEPARATOR.'todo-1-do-thing');
+    expect($path)->toBe($repo.DIRECTORY_SEPARATOR.'.team'.DIRECTORY_SEPARATOR.'worktrees'.DIRECTORY_SEPARATOR.'todo-1-do-thing');
     expect(is_dir($path))->toBeTrue();
     expect(is_file($path.DIRECTORY_SEPARATOR.'README.md'))->toBeTrue();
 });
@@ -108,7 +100,7 @@ it('flattens slashes in branch names so each worktree is one directory', functio
     $path = $manager->create($projectPath, 'feat/foo-bar');
 
     // Branch keeps its slash inside git, but the on-disk directory is flat.
-    expect($path)->toBe($repo.'-worktrees'.DIRECTORY_SEPARATOR.'feat-foo-bar');
+    expect($path)->toBe($repo.DIRECTORY_SEPARATOR.'.team'.DIRECTORY_SEPARATOR.'worktrees'.DIRECTORY_SEPARATOR.'feat-foo-bar');
     expect(is_dir($path))->toBeTrue();
 });
 

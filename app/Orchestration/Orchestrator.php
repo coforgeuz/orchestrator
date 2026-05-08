@@ -8,6 +8,7 @@ use App\Agents\AgentFactory;
 use App\Agents\Role;
 use App\Agents\Roles\ProjectManagerAgent;
 use App\GitHub\BranchNamer;
+use App\GitHub\MergedWorktreeCleaner;
 use App\GitHub\WorktreeManager;
 use App\Models\Agent as AgentModel;
 use App\Models\AgentMessage;
@@ -37,10 +38,24 @@ final class Orchestrator implements TaskOrchestrator
         private readonly DependencyChecker $deps,
         private readonly WorktreeManager $worktrees,
         private readonly BranchNamer $branchNamer,
+        private readonly MergedWorktreeCleaner $mergedWorktreeCleaner,
     ) {}
 
     public function startForTask(TaskItem $task, bool $returned, Project $project): Run
     {
+        // Lazy GC: before we set up this run's worktree, prune any retained
+        // worktrees from prior runs whose PRs have since been merged.
+        try {
+            $this->mergedWorktreeCleaner->sweep($project);
+        } catch (Throwable $e) {
+            AiTeamLog::warning('[ai-team] merged worktree sweep failed at run start', [
+                'action' => 'worktree.merged.sweep.failed',
+                'project' => $project->name,
+                'exception' => $e::class,
+                'message' => $e->getMessage(),
+            ]);
+        }
+
         $assigneeAgent = $this->resolveAssigneeAgent($project, $task);
         $assigneeRole = $assigneeAgent !== null ? Role::tryFrom($assigneeAgent->role) : null;
         $isWorkerAssignee = $assigneeRole !== null
