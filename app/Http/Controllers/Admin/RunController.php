@@ -154,6 +154,7 @@ final class RunController extends Controller
     {
         $run->load(['project', 'tasks' => fn ($q) => $q->orderBy('id')]);
         $workingDirs = $this->workingDirsForRun($run);
+        $prLinks = $this->prLinksForRun($run);
 
         $logsQuery = AgentLog::query()
             ->forRun($run->id)
@@ -183,6 +184,7 @@ final class RunController extends Controller
             'roles' => Role::cases(),
             'availableActions' => $availableActions,
             'workingDirs' => $workingDirs,
+            'prLinks' => $prLinks,
             'filters' => [
                 'role' => (string) $request->query('role', ''),
                 'level' => (string) $request->query('level', ''),
@@ -340,34 +342,7 @@ final class RunController extends Controller
     private function workingDirsForRun(Run $run): array
     {
         $grouped = [];
-
-        $projectPaths = [];
-        if ($run->project !== null) {
-            $projectPaths = DB::table('project_paths')
-                ->where('project_id', $run->project->id)
-                ->select('path', 'label')
-                ->get()
-                ->map(static fn ($r) => [
-                    'path' => rtrim((string) $r->path, '/'),
-                    'label' => $r->label,
-                ])
-                ->sortByDesc(static fn (array $p): int => strlen($p['path']))
-                ->values()
-                ->all();
-        }
-
-        $labelFor = static function (string $wd) use ($projectPaths): ?string {
-            foreach ($projectPaths as $p) {
-                if ($p['path'] === '') {
-                    continue;
-                }
-                if ($wd === $p['path'] || str_starts_with($wd, $p['path'].'/')) {
-                    return $p['label'];
-                }
-            }
-
-            return null;
-        };
+        $projectPaths = $this->projectPathsFor($run);
 
         foreach ($run->tasks as $tr) {
             $wd = (string) $tr->working_dir;
@@ -381,16 +356,119 @@ final class RunController extends Controller
                     continue 2;
                 }
             }
-            $grouped[$role][] = ['path' => $wd, 'label' => $labelFor($wd)];
+            $grouped[$role][] = ['path' => $wd, 'label' => $this->labelForPath($wd, $projectPaths)];
         }
 
         if ($grouped === [] && (string) $run->working_dir !== '') {
             $grouped['run'][] = [
                 'path' => (string) $run->working_dir,
-                'label' => $labelFor((string) $run->working_dir),
+                'label' => $this->labelForPath((string) $run->working_dir, $projectPaths),
             ];
         }
 
         return $grouped;
+    }
+
+    /**
+     * Flatten the run's stored PR URLs into a render-ready list. `pr_urls`
+     * is `array<string,string>` keyed by working_dir (one entry per repo
+     * the run touched, populated by FinalizeRun); the legacy `pr_url`
+     * column is only used as a fallback for older runs that predate the
+     * multi-repo column. Each link gets a friendly label resolved from
+     * the working_dir's project_path so operators can tell repos apart.
+     *
+     * @return list<array{url: string, label: string}>
+     */
+    private function prLinksForRun(Run $run): array
+    {
+        $prUrls = $run->pr_urls;
+
+        if (is_array($prUrls) && $prUrls !== []) {
+            $projectPaths = $this->projectPathsFor($run);
+            $links = [];
+            foreach ($prUrls as $workingDir => $url) {
+                if (! is_string($url) || $url === '') {
+                    continue;
+                }
+                $links[] = [
+                    'url' => $url,
+                    'label' => $this->labelForPath((string) $workingDir, $projectPaths)
+                        ?? $this->fallbackLabelForPath((string) $workingDir),
+                ];
+            }
+
+            return $links;
+        }
+
+        if ((string) $run->pr_url !== '') {
+            return [['url' => (string) $run->pr_url, 'label' => 'PR']];
+        }
+
+        return [];
+    }
+
+    /**
+     * Configured project_paths for this run's project, sorted longest-first
+     * for unambiguous prefix matching against a working dir.
+     *
+     * @return list<array{path: string, label: ?string}>
+     */
+    private function projectPathsFor(Run $run): array
+    {
+        if ($run->project === null) {
+            return [];
+        }
+
+        return DB::table('project_paths')
+            ->where('project_id', $run->project->id)
+            ->select('path', 'label')
+            ->get()
+            ->map(static fn ($r) => [
+                'path' => rtrim((string) $r->path, '/'),
+                'label' => $r->label,
+            ])
+            ->sortByDesc(static fn (array $p): int => strlen($p['path']))
+            ->values()
+            ->all();
+    }
+
+    /**
+     * @param  list<array{path: string, label: ?string}>  $projectPaths
+     */
+    private function labelForPath(string $wd, array $projectPaths): ?string
+    {
+        if ($wd === '') {
+            return null;
+        }
+        foreach ($projectPaths as $p) {
+            if ($p['path'] === '') {
+                continue;
+            }
+            if ($wd === $p['path'] || str_starts_with($wd, $p['path'].'/')) {
+                return $p['label'];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Last-resort label when no project_path matches: use the repo root's
+     * basename (the segment before any `/.team/worktrees/...` suffix), so
+     * each PR button still shows a recognisable repo name instead of
+     * a bare "PR" tag.
+     */
+    private function fallbackLabelForPath(string $wd): string
+    {
+        if ($wd === '') {
+            return 'PR';
+        }
+        $root = $wd;
+        if (($pos = strpos($wd, '/.team/worktrees/')) !== false) {
+            $root = substr($wd, 0, $pos);
+        }
+        $base = basename(rtrim($root, '/'));
+
+        return $base !== '' ? $base : 'PR';
     }
 }

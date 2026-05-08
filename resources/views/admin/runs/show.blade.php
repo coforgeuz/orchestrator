@@ -11,9 +11,15 @@
             <h2>{{ $run->issue_key }}</h2>
             <div class="hstack">
                 <span id="run-status-tag" class="tag tag-status {{ $run->status }}">{{ $run->status }}</span>
-                @if ($run->pr_url)
-                    <a class="btn sm" href="{{ $run->pr_url }}" target="_blank">View PR</a>
-                @endif
+                @foreach ($prLinks as $pr)
+                    <a class="btn sm" href="{{ $pr['url'] }}" target="_blank" rel="noopener" title="{{ $pr['url'] }}">
+                        @if (count($prLinks) === 1)
+                            View PR
+                        @else
+                            PR · {{ $pr['label'] }}
+                        @endif
+                    </a>
+                @endforeach
                 @if (in_array($run->status, [\App\Models\Run::STATUS_PENDING, \App\Models\Run::STATUS_RUNNING, \App\Models\Run::STATUS_PAUSED], true))
                     <form method="POST" action="{{ route('admin.runs.stop', $run) }}"
                           onsubmit="return confirm('Stop run {{ $run->issue_key }} and SIGTERM any in-flight CLI processes?');"

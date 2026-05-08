@@ -75,6 +75,82 @@ it('groups the run-show working dirs by role from each TaskRun.working_dir', fun
     expect($grouped['backend'])->toBe([['path' => $worktree, 'label' => 'main repo']]);
 });
 
+it('renders a PR link per repo from pr_urls, labelled by project_path', function (): void {
+    $tracker = TrackerConfig::create(['name' => 't-'.uniqid(), 'type' => 'jira']);
+    $project = Project::create([
+        'name' => 'p-'.uniqid(),
+        'tracker_config_id' => $tracker->id,
+        'tracker_project_key' => 'KAN',
+    ]);
+
+    $beRoot = '/tmp/be-'.uniqid();
+    $feRoot = '/tmp/fe-'.uniqid();
+    ProjectPath::create([
+        'project_id' => $project->id,
+        'path' => $beRoot,
+        'label' => 'backend',
+        'is_default' => true,
+    ]);
+    ProjectPath::create([
+        'project_id' => $project->id,
+        'path' => $feRoot,
+        'label' => 'frontend',
+    ]);
+
+    $beWorktree = $beRoot.'/.team/worktrees/kan-1';
+    $feWorktree = $feRoot.'/.team/worktrees/kan-1';
+
+    $run = Run::create([
+        'issue_key' => 'KAN-1',
+        'project_id' => $project->id,
+        'working_dir' => $beRoot,
+        'status' => Run::STATUS_COMPLETED,
+        'pr_url' => 'https://github.com/x/be/pull/1',
+        'pr_urls' => [
+            $beWorktree => 'https://github.com/x/be/pull/1',
+            $feWorktree => 'https://github.com/x/fe/pull/1',
+        ],
+    ]);
+
+    $resp = $this->actingAs(makeAdminForRunShow())
+        ->get(route('admin.runs.show', $run))
+        ->assertOk()
+        ->assertSee('https://github.com/x/be/pull/1', false)
+        ->assertSee('https://github.com/x/fe/pull/1', false);
+
+    $links = $resp->viewData('prLinks');
+
+    expect($links)->toBe([
+        ['url' => 'https://github.com/x/be/pull/1', 'label' => 'backend'],
+        ['url' => 'https://github.com/x/fe/pull/1', 'label' => 'frontend'],
+    ]);
+});
+
+it('falls back to legacy pr_url when pr_urls is empty', function (): void {
+    $tracker = TrackerConfig::create(['name' => 't-'.uniqid(), 'type' => 'jira']);
+    $project = Project::create([
+        'name' => 'p-'.uniqid(),
+        'tracker_config_id' => $tracker->id,
+        'tracker_project_key' => 'KAN',
+    ]);
+
+    $run = Run::create([
+        'issue_key' => 'KAN-3',
+        'project_id' => $project->id,
+        'working_dir' => '/tmp/legacy',
+        'status' => Run::STATUS_COMPLETED,
+        'pr_url' => 'https://github.com/x/legacy/pull/9',
+    ]);
+
+    $resp = $this->actingAs(makeAdminForRunShow())
+        ->get(route('admin.runs.show', $run))
+        ->assertOk();
+
+    expect($resp->viewData('prLinks'))->toBe([
+        ['url' => 'https://github.com/x/legacy/pull/9', 'label' => 'PR'],
+    ]);
+});
+
 it('falls back to Run.working_dir under a generic bucket when no TaskRun has a cwd', function (): void {
     $tracker = TrackerConfig::create(['name' => 't-'.uniqid(), 'type' => 'jira']);
     $project = Project::create([
