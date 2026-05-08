@@ -4,12 +4,13 @@ declare(strict_types=1);
 
 use App\Http\Controllers\Admin\AiDriverController;
 use App\Http\Controllers\Admin\DashboardController;
+use App\Http\Controllers\Admin\FilesystemController;
 use App\Http\Controllers\Admin\LogController;
-use App\Http\Controllers\Admin\SystemLogController;
 use App\Http\Controllers\Admin\ProcessController;
 use App\Http\Controllers\Admin\ProjectController;
 use App\Http\Controllers\Admin\RunController;
 use App\Http\Controllers\Admin\SettingController;
+use App\Http\Controllers\Admin\SystemLogController;
 use App\Http\Controllers\Admin\TrackerConfigController;
 use App\Http\Controllers\Auth\LoginController;
 use Illuminate\Support\Facades\Route;
@@ -38,9 +39,9 @@ Route::middleware('auth')->prefix('admin')->name('admin.')->group(function (): v
     Route::get('system-logs.json', [SystemLogController::class, 'stream'])->name('system-logs.json');
     Route::post('system-logs/clear', [SystemLogController::class, 'clear'])->name('system-logs.clear');
 
-    Route::post('processes/restart-all',       [ProcessController::class, 'restartAll'])->name('processes.restart-all');
-    Route::post('processes/{service}/start',   [ProcessController::class, 'start'])->name('processes.start');
-    Route::post('processes/{service}/stop',    [ProcessController::class, 'stop'])->name('processes.stop');
+    Route::post('processes/restart-all', [ProcessController::class, 'restartAll'])->name('processes.restart-all');
+    Route::post('processes/{service}/start', [ProcessController::class, 'start'])->name('processes.start');
+    Route::post('processes/{service}/stop', [ProcessController::class, 'stop'])->name('processes.stop');
     Route::post('processes/{service}/restart', [ProcessController::class, 'restart'])->name('processes.restart');
 
     Route::get('settings', [SettingController::class, 'index'])->name('settings.index');
@@ -48,6 +49,8 @@ Route::middleware('auth')->prefix('admin')->name('admin.')->group(function (): v
     Route::delete('settings/{setting}', [SettingController::class, 'destroy'])->name('settings.destroy');
     Route::resource('drivers', AiDriverController::class)->except(['show']);
     Route::resource('trackers', TrackerConfigController::class)->except(['show']);
+
+    Route::get('filesystem/browse', [FilesystemController::class, 'browse'])->name('filesystem.browse');
 
     Route::resource('projects', ProjectController::class);
     Route::post('projects/{project}/paths', [ProjectController::class, 'addPath'])->name('projects.paths.store');
