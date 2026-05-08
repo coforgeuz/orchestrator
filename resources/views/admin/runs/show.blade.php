@@ -22,6 +22,14 @@
                         <button type="submit" class="btn sm danger">Stop run</button>
                     </form>
                 @endif
+                @if (in_array($run->status, [\App\Models\Run::STATUS_COMPLETED, \App\Models\Run::STATUS_FAILED, \App\Models\Run::STATUS_STOPPED], true))
+                    <form method="POST" action="{{ route('admin.runs.restart', $run) }}"
+                          onsubmit="return confirm('Restart {{ $run->issue_key }} as a new run? The current run is kept as audit.');"
+                          style="display:inline;">
+                        @csrf
+                        <button type="submit" class="btn sm primary">Restart run</button>
+                    </form>
+                @endif
             </div>
         </div>
 

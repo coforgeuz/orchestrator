@@ -27,9 +27,9 @@ final class TaskItem
 {
     /**
      * @param  list<TaskComment>  $comments
-     * @param  list<string>       $labels  tracker-level labels/tags
-     *                                     (Jira labels, ClickUp tags, …)
-     *                                     used for agent classification.
+     * @param  list<string>  $labels  tracker-level labels/tags
+     *                                (Jira labels, ClickUp tags, …)
+     *                                used for agent classification.
      */
     public function __construct(
         public readonly string $id,
@@ -46,4 +46,42 @@ final class TaskItem
         public readonly string $assigneeAccountId = '',
         public readonly array $labels = [],
     ) {}
+
+    /**
+     * Rebuild a TaskItem from a Run's stored issue_payload — used by Restart
+     * (controller) and by RunAgentTask when it reconstructs the prompt's
+     * source task. status / changeFingerprint aren't persisted on the payload
+     * (they're tracker-side liveness fields), so they come back as empty
+     * strings; nothing in the orchestrator's resume paths reads them.
+     *
+     * @param  array<string,mixed>  $p
+     */
+    public static function fromIssuePayload(array $p): self
+    {
+        return new self(
+            id: (string) ($p['id'] ?? ''),
+            projectId: (string) ($p['projectId'] ?? ''),
+            title: (string) ($p['title'] ?? ''),
+            description: (string) ($p['description'] ?? ''),
+            type: (string) ($p['type'] ?? ''),
+            priority: (string) ($p['priority'] ?? ''),
+            assignee: (string) ($p['assignee'] ?? ''),
+            status: '',
+            changeFingerprint: '',
+            comments: array_map(
+                static fn (array $c): TaskComment => new TaskComment(
+                    author: (string) ($c['author'] ?? ''),
+                    createdAt: (string) ($c['createdAt'] ?? ''),
+                    body: (string) ($c['body'] ?? ''),
+                ),
+                array_values((array) ($p['comments'] ?? [])),
+            ),
+            tracker: (string) ($p['tracker'] ?? 'jira'),
+            assigneeAccountId: (string) ($p['assigneeAccountId'] ?? ''),
+            labels: array_values(array_map(
+                static fn ($l): string => (string) $l,
+                (array) ($p['labels'] ?? []),
+            )),
+        );
+    }
 }

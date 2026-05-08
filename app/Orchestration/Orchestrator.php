@@ -895,6 +895,11 @@ final class Orchestrator implements TaskOrchestrator
             'type' => $task->type,
             'priority' => $task->priority,
             'assignee' => $task->assignee,
+            // assigneeAccountId + labels drive resolveAssigneeAgent, so they
+            // must be on the payload for a Restart to land on the right
+            // worker (otherwise restart silently falls through to PM-flow).
+            'assigneeAccountId' => $task->assigneeAccountId,
+            'labels' => $task->labels,
             'tracker' => $task->tracker,
             'comments' => array_map(
                 static fn ($c): array => [

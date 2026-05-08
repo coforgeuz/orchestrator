@@ -10,13 +10,16 @@ use App\Models\AgentLog;
 use App\Models\Project;
 use App\Models\Run;
 use App\Models\TaskRun;
+use App\Orchestration\Contracts\TaskOrchestrator;
 use App\Support\AiTeamLog;
 use App\Support\LiveAgentOutput;
+use App\Tasks\TaskItem;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
+use Throwable;
 
 final class RunController extends Controller
 {
@@ -233,6 +236,59 @@ final class RunController extends Controller
     }
 
     /**
+     * Re-run a finished Run from scratch. The original Run row is left
+     * untouched as audit; restart creates a brand-new Run via the same
+     * entrypoint the poller uses (Orchestrator::startForTask), seeded from
+     * the original's stored issue_payload. The resolved assignee/role can
+     * differ from the prior attempt if the project's agent labels or
+     * tracker assignment have since changed — that's intentional.
+     */
+    public function restart(Run $run, TaskOrchestrator $orchestrator): RedirectResponse
+    {
+        $terminal = [Run::STATUS_COMPLETED, Run::STATUS_FAILED, Run::STATUS_STOPPED];
+        if (! in_array($run->status, $terminal, true)) {
+            return back()->with('error',
+                "Run {$run->issue_key} is {$run->status} — stop it before restarting.");
+        }
+
+        $project = $run->project;
+        if ($project === null) {
+            return back()->with('error',
+                "Run {$run->issue_key} has no project — cannot restart.");
+        }
+
+        $payload = $run->issue_payload ?? [];
+        if (! isset($payload['id']) || (string) $payload['id'] === '') {
+            $payload['id'] = $run->issue_key;
+        }
+
+        try {
+            $task = TaskItem::fromIssuePayload($payload);
+            $newRun = $orchestrator->startForTask($task, returned: false, project: $project);
+        } catch (Throwable $e) {
+            AiTeamLog::error("[ai-team] run {$run->issue_key} restart failed: {$e->getMessage()}", [
+                'action' => 'run.restart.failed',
+                'previous_run_id' => $run->id,
+                'issue_key' => $run->issue_key,
+                'exception' => $e::class,
+            ]);
+
+            return back()->with('error', "Restart failed: {$e->getMessage()}");
+        }
+
+        AiTeamLog::info("[ai-team] run {$run->issue_key} restarted by operator", [
+            'action' => 'run.restarted',
+            'previous_run_id' => $run->id,
+            'new_run_id' => $newRun->id,
+            'issue_key' => $newRun->issue_key,
+        ]);
+
+        return redirect()
+            ->route('admin.runs.show', $newRun)
+            ->with('status', "Restarted {$run->issue_key} as new run #{$newRun->id} (run #{$run->id} preserved).");
+    }
+
+    /**
      * Best-effort: SIGTERM every recorded CLI PID for this run's tasks.
      * Returns the PIDs we actually signalled.
      *
@@ -272,10 +328,12 @@ final class RunController extends Controller
     }
 
     /**
-     * Distinct paths the run will operate in, grouped by role: every
-     * attached agent's project_paths, plus the run's stored working_dir
-     * as a fallback bucket if it isn't already covered. Path-less pivot
-     * rows (delegation-only PM membership) contribute nothing.
+     * Distinct cwds the run actually operated in, grouped by role. Sourced
+     * from each TaskRun.working_dir (the truth post "worktree per agent"),
+     * with labels resolved by longest-prefix match against the project's
+     * configured project_paths. Falls back to Run.working_dir under a
+     * generic 'run' bucket only when no TaskRun has captured a cwd yet
+     * (very early in a run, or PM-only runs with no per-role worktree).
      *
      * @return array<string, list<array{path: string, label: ?string}>>
      */
@@ -283,53 +341,54 @@ final class RunController extends Controller
     {
         $grouped = [];
 
+        $projectPaths = [];
         if ($run->project !== null) {
-            $rolesOnRun = $run->tasks->pluck('role')->filter()->unique()->values()->all();
-            if ($rolesOnRun === []) {
-                $rolesOnRun = [Role::ProjectManager->value];
-            }
-
-            $rows = DB::table('agent_project_path as app')
-                ->join('agents as a', 'a.id', '=', 'app.agent_id')
-                ->join('project_paths as pp', 'pp.id', '=', 'app.project_path_id')
-                ->where('app.project_id', $run->project->id)
-                ->whereIn('a.role', $rolesOnRun)
-                ->where('a.enabled', true)
-                ->whereNotNull('app.project_path_id')
-                ->select('a.role as role', 'pp.label as label', 'pp.path as path')
-                ->orderBy('a.role')
-                ->orderBy('pp.id')
-                ->get();
-
-            foreach ($rows as $r) {
-                $role = (string) $r->role;
-                $path = (string) $r->path;
-                $grouped[$role] ??= [];
-                foreach ($grouped[$role] as $existing) {
-                    if ($existing['path'] === $path) {
-                        continue 2;
-                    }
-                }
-                $grouped[$role][] = ['path' => $path, 'label' => $r->label];
-            }
+            $projectPaths = DB::table('project_paths')
+                ->where('project_id', $run->project->id)
+                ->select('path', 'label')
+                ->get()
+                ->map(static fn ($r) => [
+                    'path' => rtrim((string) $r->path, '/'),
+                    'label' => $r->label,
+                ])
+                ->sortByDesc(static fn (array $p): int => strlen($p['path']))
+                ->values()
+                ->all();
         }
 
-        // Surface the run's recorded cwd (used by FinalizeRun for the PR)
-        // when it isn't already covered by an agent attachment.
-        if ($run->working_dir) {
-            $covered = false;
-            foreach ($grouped as $entries) {
-                foreach ($entries as $entry) {
-                    if ($entry['path'] === $run->working_dir) {
-                        $covered = true;
-                        break 2;
-                    }
+        $labelFor = static function (string $wd) use ($projectPaths): ?string {
+            foreach ($projectPaths as $p) {
+                if ($p['path'] === '') {
+                    continue;
+                }
+                if ($wd === $p['path'] || str_starts_with($wd, $p['path'].'/')) {
+                    return $p['label'];
                 }
             }
-            if (! $covered) {
-                $grouped['run'] ??= [];
-                $grouped['run'][] = ['path' => (string) $run->working_dir, 'label' => null];
+
+            return null;
+        };
+
+        foreach ($run->tasks as $tr) {
+            $wd = (string) $tr->working_dir;
+            $role = (string) $tr->role;
+            if ($wd === '' || $role === '') {
+                continue;
             }
+            $grouped[$role] ??= [];
+            foreach ($grouped[$role] as $existing) {
+                if ($existing['path'] === $wd) {
+                    continue 2;
+                }
+            }
+            $grouped[$role][] = ['path' => $wd, 'label' => $labelFor($wd)];
+        }
+
+        if ($grouped === [] && (string) $run->working_dir !== '') {
+            $grouped['run'][] = [
+                'path' => (string) $run->working_dir,
+                'label' => $labelFor((string) $run->working_dir),
+            ];
         }
 
         return $grouped;

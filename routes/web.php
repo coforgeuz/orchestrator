@@ -30,6 +30,7 @@ Route::middleware('auth')->prefix('admin')->name('admin.')->group(function (): v
     Route::get('runs/{run}/logs.json', [RunController::class, 'logsStream'])->name('runs.logs.json');
     Route::get('runs/{run}/tasks/{taskRun}/live-output.json', [RunController::class, 'liveOutput'])->name('runs.tasks.live-output');
     Route::post('runs/{run}/stop', [RunController::class, 'stop'])->name('runs.stop');
+    Route::post('runs/{run}/restart', [RunController::class, 'restart'])->name('runs.restart');
 
     Route::get('logs', [LogController::class, 'index'])->name('logs.index');
     Route::get('logs.json', [LogController::class, 'stream'])->name('logs.json');

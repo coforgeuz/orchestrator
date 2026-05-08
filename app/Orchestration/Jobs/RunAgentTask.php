@@ -21,7 +21,6 @@ use App\Support\LiveAgentOutput;
 use App\Support\ProjectResolver;
 use App\Support\Settings;
 use App\Tasks\Contracts\TrackerRegistry;
-use App\Tasks\TaskComment;
 use App\Tasks\TaskItem;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -972,27 +971,13 @@ final class RunAgentTask implements ShouldQueue
 
     private function reconstructTaskItem(Run $run): TaskItem
     {
-        $p = $run->issue_payload ?? [];
+        $payload = $run->issue_payload ?? [];
+        // Older runs may have a payload missing 'id' — back-fill from
+        // Run.issue_key so prompt composition still has a stable handle.
+        if (! isset($payload['id']) || (string) $payload['id'] === '') {
+            $payload['id'] = $run->issue_key;
+        }
 
-        return new TaskItem(
-            id: (string) ($p['id'] ?? $run->issue_key),
-            projectId: (string) ($p['projectId'] ?? ''),
-            title: (string) ($p['title'] ?? ''),
-            description: (string) ($p['description'] ?? ''),
-            type: (string) ($p['type'] ?? ''),
-            priority: (string) ($p['priority'] ?? ''),
-            assignee: (string) ($p['assignee'] ?? ''),
-            status: '',
-            changeFingerprint: '',
-            comments: array_map(
-                static fn (array $c): TaskComment => new TaskComment(
-                    author: (string) ($c['author'] ?? ''),
-                    createdAt: (string) ($c['createdAt'] ?? ''),
-                    body: (string) ($c['body'] ?? ''),
-                ),
-                array_values((array) ($p['comments'] ?? [])),
-            ),
-            tracker: (string) ($p['tracker'] ?? 'jira'),
-        );
+        return TaskItem::fromIssuePayload($payload);
     }
 }
