@@ -72,46 +72,44 @@
 
     <div class="card">
         <div class="card-head"><h2>Subtasks</h2></div>
-        @if ($run->tasks->isEmpty())
-            <div class="empty">No subtasks created yet.</div>
-        @else
-            <table>
-                <thead>
+        <table id="subtasks-table">
+            <thead>
+                <tr>
+                    <th>Task</th>
+                    <th>Role</th>
+                    <th>Title</th>
+                    <th>Status</th>
+                    <th>Started</th>
+                    <th>Finished</th>
+                    <th class="actions"></th>
+                </tr>
+            </thead>
+            <tbody id="subtasks-body">
+                @forelse ($run->tasks as $tr)
                     <tr>
-                        <th>Task</th>
-                        <th>Role</th>
-                        <th>Title</th>
-                        <th>Status</th>
-                        <th>Started</th>
-                        <th>Finished</th>
-                        <th class="actions"></th>
+                        <td class="mono">{{ $tr->task_id }}</td>
+                        <td><span class="tag tag-status">{{ $tr->role }}</span></td>
+                        <td>{{ $tr->title }}</td>
+                        <td><span class="tag tag-status {{ str_replace('_', '-', $tr->status) }}">{{ $tr->status }}</span></td>
+                        <td><span data-ts="{{ $tr->started_at?->toIso8601String() }}" data-empty="—">{{ $tr->started_at?->diffForHumans() ?? '—' }}</span></td>
+                        <td><span data-ts="{{ $tr->finished_at?->toIso8601String() }}" data-empty="—">{{ $tr->finished_at?->diffForHumans() ?? '—' }}</span></td>
+                        <td class="actions">
+                            <a class="btn sm ghost" href="{{ route('admin.runs.show', ['run' => $run, 'task_run_id' => $tr->id]) }}#logs">Logs</a>
+                            <button type="button"
+                                    class="btn sm ghost live-output-toggle"
+                                    data-task-run-id="{{ $tr->id }}"
+                                    data-task-id="{{ $tr->task_id }}"
+                                    data-role="{{ $tr->role }}"
+                                    data-url="{{ route('admin.runs.tasks.live-output', ['run' => $run, 'taskRun' => $tr->id]) }}">
+                                Live
+                            </button>
+                        </td>
                     </tr>
-                </thead>
-                <tbody id="subtasks-body">
-                    @foreach ($run->tasks as $tr)
-                        <tr>
-                            <td class="mono">{{ $tr->task_id }}</td>
-                            <td><span class="tag tag-status">{{ $tr->role }}</span></td>
-                            <td>{{ $tr->title }}</td>
-                            <td><span class="tag tag-status {{ str_replace('_', '-', $tr->status) }}">{{ $tr->status }}</span></td>
-                            <td><span data-ts="{{ $tr->started_at?->toIso8601String() }}" data-empty="—">{{ $tr->started_at?->diffForHumans() ?? '—' }}</span></td>
-                            <td><span data-ts="{{ $tr->finished_at?->toIso8601String() }}" data-empty="—">{{ $tr->finished_at?->diffForHumans() ?? '—' }}</span></td>
-                            <td class="actions">
-                                <a class="btn sm ghost" href="{{ route('admin.runs.show', ['run' => $run, 'task_run_id' => $tr->id]) }}#logs">Logs</a>
-                                <button type="button"
-                                        class="btn sm ghost live-output-toggle"
-                                        data-task-run-id="{{ $tr->id }}"
-                                        data-task-id="{{ $tr->task_id }}"
-                                        data-role="{{ $tr->role }}"
-                                        data-url="{{ route('admin.runs.tasks.live-output', ['run' => $run, 'taskRun' => $tr->id]) }}">
-                                    Live
-                                </button>
-                            </td>
-                        </tr>
-                    @endforeach
-                </tbody>
-            </table>
-        @endif
+                @empty
+                    <tr id="subtasks-empty-row"><td colspan="7" class="empty" style="text-align:center;">No subtasks created yet.</td></tr>
+                @endforelse
+            </tbody>
+        </table>
 
         <div id="live-output-panel" style="display:none; margin-top:14px; border:1px solid #e2e2e8; border-radius:6px; background:#0f111a; color:#e6e6e6;">
             <div style="display:flex; align-items:center; gap:10px; padding:8px 12px; border-bottom:1px solid #2a2d3a; background:#181a24;">

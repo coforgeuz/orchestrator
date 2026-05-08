@@ -34,6 +34,7 @@ final class ProjectController extends Controller
     {
         $data = $this->validated($request, null);
         $project = Project::create($data);
+
         return redirect()->route('admin.projects.edit', $project)
             ->with('status', "Project '{$project->name}' created — now add working directories and agents.");
     }
@@ -58,6 +59,7 @@ final class ProjectController extends Controller
     {
         $data = $this->validated($request, $project->id);
         $project->update($data);
+
         return redirect()->route('admin.projects.edit', $project)->with('status', 'Project updated.');
     }
 
@@ -65,6 +67,7 @@ final class ProjectController extends Controller
     {
         $name = $project->name;
         $project->delete();
+
         return redirect()->route('admin.projects.index')->with('status', "Project '{$name}' deleted.");
     }
 
@@ -82,8 +85,8 @@ final class ProjectController extends Controller
 
         ProjectPath::create([
             'project_id' => $project->id,
-            'path'       => $data['path'],
-            'label'      => $data['label'] ?? null,
+            'path' => $data['path'],
+            'label' => $data['label'] ?? null,
             'is_default' => (bool) ($data['is_default'] ?? false),
         ]);
 
@@ -95,8 +98,8 @@ final class ProjectController extends Controller
         abort_unless($path->project_id === $project->id, 404);
 
         $data = $request->validate([
-            'path'       => ['required', 'string'],
-            'label'      => ['nullable', 'string', 'max:255'],
+            'path' => ['required', 'string'],
+            'label' => ['nullable', 'string', 'max:255'],
             'is_default' => ['nullable', 'boolean'],
         ]);
 
@@ -107,8 +110,8 @@ final class ProjectController extends Controller
         }
 
         $path->update([
-            'path'       => $data['path'],
-            'label'      => $data['label'] ?? null,
+            'path' => $data['path'],
+            'label' => $data['label'] ?? null,
             'is_default' => $makeDefault,
         ]);
 
@@ -119,6 +122,7 @@ final class ProjectController extends Controller
     {
         abort_unless($path->project_id === $project->id, 404);
         $path->delete();
+
         return back()->with('status', 'Path removed.');
     }
 
@@ -127,8 +131,8 @@ final class ProjectController extends Controller
     public function attachAgent(Request $request, Project $project): RedirectResponse
     {
         $data = $request->validate([
-            'agent_id'          => ['required', 'integer', 'exists:agents,id'],
-            'project_path_ids'  => ['nullable', 'array'],
+            'agent_id' => ['required', 'integer', 'exists:agents,id'],
+            'project_path_ids' => ['nullable', 'array'],
             'project_path_ids.*' => ['integer', 'exists:project_paths,id'],
         ]);
 
@@ -179,10 +183,62 @@ final class ProjectController extends Controller
             ->with('status', "Agent '{$agent->name}' updated.");
     }
 
+    /**
+     * Apply label / path / enabled edits to many agents in one round-trip
+     * from the inline table in the project form. Each row is keyed by
+     * agent id; only the agents present in the payload are touched, and
+     * only the agents currently attached to this project may be edited.
+     */
+    public function bulkUpdateAgents(Request $request, Project $project): RedirectResponse
+    {
+        $data = $request->validate([
+            'agents' => ['required', 'array'],
+            'agents.*.labels' => ['nullable', 'string'],
+            'agents.*.enabled' => ['nullable', 'boolean'],
+            'agents.*.project_path_ids' => ['nullable', 'array'],
+            'agents.*.project_path_ids.*' => ['integer', 'exists:project_paths,id'],
+        ]);
+
+        $agentIds = array_map('intval', array_keys($data['agents']));
+        $attachedIds = DB::table('agent_project_path')
+            ->where('project_id', $project->id)
+            ->whereIn('agent_id', $agentIds)
+            ->pluck('agent_id')
+            ->unique()
+            ->all();
+
+        $touched = 0;
+        DB::transaction(function () use ($project, $data, $attachedIds, &$touched): void {
+            $agents = Agent::whereIn('id', $attachedIds)->get()->keyBy('id');
+
+            foreach ($data['agents'] as $rawId => $row) {
+                $id = (int) $rawId;
+                if (! isset($agents[$id])) {
+                    continue;
+                }
+
+                $pathIds = $row['project_path_ids'] ?? [];
+                $this->ensurePathsBelongToProject($project, $pathIds);
+
+                $agents[$id]->update([
+                    'labels' => $this->parseLabels($row['labels'] ?? null),
+                    'enabled' => (bool) ($row['enabled'] ?? false),
+                ]);
+
+                $this->syncAgentPaths($project, $id, $pathIds);
+                $touched++;
+            }
+        });
+
+        return redirect()->route('admin.projects.edit', $project)
+            ->with('status', "Updated {$touched} agent(s).");
+    }
+
     public function destroyAgent(Project $project, Agent $agent): RedirectResponse
     {
         $name = $agent->name;
         $agent->delete();
+
         return redirect()->route('admin.projects.edit', $project)
             ->with('status', "Agent '{$name}' deleted.");
     }
@@ -203,12 +259,12 @@ final class ProjectController extends Controller
             if ($agent === null) {
                 $role = Role::from($roleValue);
                 $agent = Agent::create([
-                    'name'           => $name,
-                    'role'           => $role->value,
-                    'skill'          => $skill,
+                    'name' => $name,
+                    'role' => $role->value,
+                    'skill' => $skill,
                     'class_override' => null,
-                    'driver_id'      => $defaultDriver?->id,
-                    'enabled'        => true,
+                    'driver_id' => $defaultDriver?->id,
+                    'enabled' => true,
                 ]);
                 $created++;
             }
@@ -222,8 +278,12 @@ final class ProjectController extends Controller
         }
 
         $msg = "Seeded {$attached} default agent(s) on this project";
-        if ($created > 0) $msg .= " (created {$created} new)";
-        if (empty($pathIds)) $msg .= ' (no paths configured — workers will need a path before they can run)';
+        if ($created > 0) {
+            $msg .= " (created {$created} new)";
+        }
+        if (empty($pathIds)) {
+            $msg .= ' (no paths configured — workers will need a path before they can run)';
+        }
         $msg .= '.';
 
         return back()->with('status', $msg);
@@ -237,16 +297,16 @@ final class ProjectController extends Controller
 
         $data = $request->validate([
             'tracker_config_id' => ['required', 'integer', 'exists:tracker_configs,id'],
-            'email'             => ['nullable', 'string', 'max:255'],
-            'api_token'         => ['nullable', 'string'],
-            'account_id'        => ['nullable', 'string', 'max:255'],
+            'email' => ['nullable', 'string', 'max:255'],
+            'api_token' => ['nullable', 'string'],
+            'account_id' => ['nullable', 'string', 'max:255'],
         ]);
 
         AgentTrackerIdentity::updateOrCreate(
             ['agent_id' => $agent->id, 'tracker_config_id' => $data['tracker_config_id']],
             [
-                'email'      => $data['email'] ?? null,
-                'api_token'  => $data['api_token'] ?? null,
+                'email' => $data['email'] ?? null,
+                'api_token' => $data['api_token'] ?? null,
                 'account_id' => $data['account_id'] ?? null,
             ],
         );
@@ -260,8 +320,8 @@ final class ProjectController extends Controller
         abort_unless($identity->agent_id === $agent->id, 404);
 
         $data = $request->validate([
-            'email'      => ['nullable', 'string', 'max:255'],
-            'api_token'  => ['nullable', 'string'],
+            'email' => ['nullable', 'string', 'max:255'],
+            'api_token' => ['nullable', 'string'],
             'account_id' => ['nullable', 'string', 'max:255'],
         ]);
 
@@ -271,6 +331,7 @@ final class ProjectController extends Controller
         }
 
         $identity->update($data);
+
         return back()->with('status', 'Identity updated.');
     }
 
@@ -279,6 +340,7 @@ final class ProjectController extends Controller
         $this->ensureAgentInProject($project, $agent);
         abort_unless($identity->agent_id === $agent->id, 404);
         $identity->delete();
+
         return back()->with('status', 'Identity removed.');
     }
 
@@ -292,16 +354,16 @@ final class ProjectController extends Controller
     private function formContext(Project $project): array
     {
         $context = [
-            'project'           => $project,
-            'trackers'          => TrackerConfig::orderBy('name')->get(),
-            'agents'            => collect(),
-            'agentPathMap'      => [],
-            'availableAgents'   => collect(),
-            'drivers'           => AiDriver::orderBy('name')->get(),
-            'roles'             => Role::cases(),
-            'defaultSkillMap'   => DefaultSkills::all(),
+            'project' => $project,
+            'trackers' => TrackerConfig::orderBy('name')->get(),
+            'agents' => collect(),
+            'agentPathMap' => [],
+            'availableAgents' => collect(),
+            'drivers' => AiDriver::orderBy('name')->get(),
+            'roles' => Role::cases(),
+            'defaultSkillMap' => DefaultSkills::all(),
             'availableTrackers' => TrackerConfig::orderBy('name')->get(),
-            'workingRoles'      => [],
+            'workingRoles' => [],
         ];
 
         if (! $project->exists) {
@@ -366,12 +428,12 @@ final class ProjectController extends Controller
     private function validated(Request $request, ?int $id): array
     {
         $data = $request->validate([
-            'name'                => ['required', 'string', 'max:255', Rule::unique('projects', 'name')->ignore($id)],
-            'tracker_config_id'   => ['required', 'integer', 'exists:tracker_configs,id'],
+            'name' => ['required', 'string', 'max:255', Rule::unique('projects', 'name')->ignore($id)],
+            'tracker_config_id' => ['required', 'integer', 'exists:tracker_configs,id'],
             'tracker_project_key' => ['required', 'string', 'max:255'],
-            'jql_template'        => ['nullable', 'string'],
-            'min_priorities'      => ['nullable', 'string'],
-            'enabled'             => ['nullable', 'boolean'],
+            'jql_template' => ['nullable', 'string'],
+            'min_priorities' => ['nullable', 'string'],
+            'enabled' => ['nullable', 'boolean'],
         ]);
 
         $data['tracker_project_key'] = strtoupper($data['tracker_project_key']);
@@ -392,20 +454,21 @@ final class ProjectController extends Controller
     private function validatedAgent(Request $request, ?int $id): array
     {
         $data = $request->validate([
-            'name'              => ['required', 'string', 'max:255', Rule::unique('agents', 'name')->ignore($id)],
-            'role'              => ['required', Rule::in(array_map(fn (Role $r) => $r->value, Role::cases()))],
-            'skill'             => ['required', 'string'],
-            'labels'            => ['nullable', 'string'],
-            'class_override'    => ['nullable', 'string', 'max:255'],
-            'driver_id'         => ['nullable', 'integer', 'exists:ai_drivers,id'],
-            'enabled'           => ['nullable', 'boolean'],
-            'project_path_ids'  => ['nullable', 'array'],
+            'name' => ['required', 'string', 'max:255', Rule::unique('agents', 'name')->ignore($id)],
+            'role' => ['required', Rule::in(array_map(fn (Role $r) => $r->value, Role::cases()))],
+            'skill' => ['required', 'string'],
+            'labels' => ['nullable', 'string'],
+            'class_override' => ['nullable', 'string', 'max:255'],
+            'driver_id' => ['nullable', 'integer', 'exists:ai_drivers,id'],
+            'enabled' => ['nullable', 'boolean'],
+            'project_path_ids' => ['nullable', 'array'],
             'project_path_ids.*' => ['integer', 'exists:project_paths,id'],
         ]);
         $data['enabled'] = (bool) ($data['enabled'] ?? false);
         $data['driver_id'] = $data['driver_id'] ?: null;
         $data['class_override'] = $data['class_override'] ?: null;
         $data['labels'] = $this->parseLabels($data['labels'] ?? null);
+
         return $data;
     }
 
@@ -422,6 +485,7 @@ final class ProjectController extends Controller
             array_map('trim', explode(',', $raw)),
             static fn (string $s): bool => $s !== '',
         )));
+
         return $items !== [] ? $items : null;
     }
 
@@ -466,13 +530,14 @@ final class ProjectController extends Controller
 
                 if (! $exists) {
                     DB::table('agent_project_path')->insert([
-                        'agent_id'        => $agentId,
-                        'project_id'      => $project->id,
+                        'agent_id' => $agentId,
+                        'project_id' => $project->id,
                         'project_path_id' => null,
-                        'created_at'      => $now,
-                        'updated_at'      => $now,
+                        'created_at' => $now,
+                        'updated_at' => $now,
                     ]);
                 }
+
                 return;
             }
 
@@ -487,7 +552,7 @@ final class ProjectController extends Controller
             foreach ($pathIds as $pathId) {
                 DB::table('agent_project_path')->updateOrInsert(
                     [
-                        'agent_id'        => $agentId,
+                        'agent_id' => $agentId,
                         'project_path_id' => (int) $pathId,
                     ],
                     [

@@ -19,6 +19,42 @@
     70%  { box-shadow: 0 0 0 10px rgba(34, 197, 94, 0);   }
     100% { box-shadow: 0 0 0 0   rgba(34, 197, 94, 0);   }
 }
+
+.agents-bulk-table td { vertical-align: middle; }
+.agents-bulk-table input[type="text"] { width: 100%; }
+
+.path-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 6px;
+}
+.path-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border: 1px solid #d6d9e0;
+    border-radius: 999px;
+    background: #f7f8fa;
+    font-size: 12px;
+    cursor: pointer;
+    user-select: none;
+}
+.path-chip:hover { background: #eef0f3; }
+.path-chip input { margin: 0; }
+.path-chip:has(input:checked) {
+    background: #e6f0fb;
+    border-color: #2461c4;
+    color: #1d4fa1;
+}
+
+.agent-detail-panel {
+    border: 1px solid #e5e7eb;
+    border-radius: 6px;
+    padding: 12px 16px;
+    margin-top: 14px;
+    background: #fcfcfd;
+}
 </style>
 
 {{-- ============= Project basics ============= --}}
@@ -160,190 +196,243 @@
         <p style="color:#6b7280;">No working directories yet — agents created here will be attached to the project but won't have a cwd. That's fine for delegation-only roles like PM; workers (backend/frontend/qa) need a path before they can do anything.</p>
     @endif
 
-    @foreach ($agents as $agent)
-        @php($attachedIds = $agentPathMap[$agent->id] ?? [])
-        <details style="border:1px solid #e5e7eb; border-radius:6px; margin-bottom:10px; padding:10px 14px;">
-            <summary style="cursor:pointer; display:flex; justify-content:space-between; align-items:center; gap:10px;">
-                <span>
-                    @if (! empty($workingRoles[$agent->role]))
-                        <span class="agent-pulse" title="Working on a task right now"></span>
-                    @endif
-                    <strong>{{ $agent->name }}</strong>
-                    <span class="tag">{{ $agent->role }}</span>
-                    @foreach ((array) ($agent->labels ?? []) as $lbl)
-                        <span class="tag">{{ $lbl }}</span>
-                    @endforeach
-                    @if (! empty($workingRoles[$agent->role])) <span class="tag" style="background:#dcfce7;color:#166534;">working…</span> @endif
-                    @if (! $agent->enabled) <span class="tag gray">disabled</span> @endif
-                    <span style="color:#6b7280; font-size:12px;">
-                        @php($paths = $agent->projectPaths->where('project_id', $project->id))
-                        @if ($paths->isNotEmpty())
-                            on
-                            @foreach ($paths as $path)
-                                <code>{{ $path->label ?: $path->path }}</code>@if (! $loop->last), @endif
-                            @endforeach
-                        @else
-                            (no paths)
-                        @endif
-                    </span>
-                </span>
-            </summary>
-
-            <form method="POST" action="{{ route('admin.projects.agents.update', [$project, $agent]) }}" style="margin-top:12px;">
-                @csrf @method('PUT')
-                <div class="row">
-                    <div class="field">
-                        <label>Name</label>
-                        <input type="text" name="name" value="{{ $agent->name }}" required>
-                    </div>
-                    <div class="field">
-                        <label>Role</label>
-                        <select name="role" required>
-                            @foreach ($roles as $r)
-                                <option value="{{ $r->value }}" @selected($agent->role === $r->value)>{{ $r->value }}</option>
-                            @endforeach
-                        </select>
-                    </div>
-                    <div class="field">
-                        <label>AI driver</label>
-                        <select name="driver_id">
-                            <option value="">(default)</option>
-                            @foreach ($drivers as $d)
-                                <option value="{{ $d->id }}" @selected($agent->driver_id == $d->id)>{{ $d->name }}</option>
-                            @endforeach
-                        </select>
-                    </div>
-                </div>
-
-                <div class="row">
-                    <div class="field full">
-                        <label>Labels (comma-separated)</label>
-                        <input type="text" name="labels" value="{{ is_array($agent->labels ?? null) ? implode(',', $agent->labels) : '' }}" placeholder="backend,api">
-                        <div class="help">Tickets are routed to this agent when any of their Jira labels match. Leave blank for the implicit PM-default pool.</div>
-                    </div>
-                </div>
-
-                <div class="row">
-                    <div class="field full">
-                        <label>Class override (optional)</label>
-                        <input type="text" name="class_override" value="{{ $agent->class_override }}" placeholder="App\Agents\Roles\YourCustomAgent">
-                    </div>
-                </div>
-
-                <div class="row">
-                    <div class="field full">
-                        <label>Skill (system prompt)</label>
-                        <textarea name="skill" rows="10" required>{{ $agent->skill }}</textarea>
-                    </div>
-                </div>
-
-                <div class="row">
-                    <div class="field full">
-                        <label>Working directories (paths within this project)</label>
-                        @if ($project->paths->isNotEmpty())
-                            <select name="project_path_ids[]" multiple size="{{ min(6, max(3, $project->paths->count())) }}">
-                                @foreach ($project->paths as $p)
-                                    <option value="{{ $p->id }}" @selected(in_array($p->id, $attachedIds, true))>{{ $p->label ?: $p->path }} — <code>{{ $p->path }}</code></option>
-                                @endforeach
-                            </select>
-                            <div class="help">Agent runs only on the selected paths. Hold ⌘ / Ctrl to multi-select. Leave empty for delegation-only roles (e.g. PM) that don't need a cwd.</div>
-                        @else
-                            <p class="help" style="margin:0;">No working directories on this project — saving without paths is fine for delegation-only roles like PM.</p>
-                        @endif
-                    </div>
-                </div>
-
-                <div class="row">
-                    <div class="field" style="flex:0 0 auto;">
-                        <label><input type="checkbox" name="enabled" value="1" @checked($agent->enabled)> Enabled</label>
-                    </div>
-                    <div class="field" style="flex:0 0 auto; align-self:flex-end; margin-left:auto;">
-                        <button type="submit" class="btn primary">Save changes</button>
-                    </div>
-                </div>
-            </form>
-
-            {{-- Identities for this agent --}}
-            <h3 style="font-size:14px; margin:18px 0 8px;">Tracker identities</h3>
-
-            @foreach ($agent->identities as $i)
-                <form id="ident-{{ $i->id }}" method="POST" action="{{ route('admin.projects.agents.identities.update', [$project, $agent, $i]) }}">
-                    @csrf @method('PUT')
-                </form>
-                <form id="ident-del-{{ $i->id }}" method="POST" action="{{ route('admin.projects.agents.identities.destroy', [$project, $agent, $i]) }}" onsubmit="return confirm('Remove identity?');">
-                    @csrf @method('DELETE')
-                </form>
-            @endforeach
-
-            <table>
-                <thead><tr><th>Tracker</th><th>Email</th><th>Account ID</th><th>Token</th><th></th></tr></thead>
-                <tbody>
-                @forelse ($agent->identities as $i)
+    @if ($agents->isNotEmpty())
+        <form method="POST" action="{{ route('admin.projects.agents.bulk-update', $project) }}" id="agents-bulk-form">
+            @csrf @method('PUT')
+            <table class="agents-bulk-table">
+                <thead>
                     <tr>
-                        <td>{{ $i->trackerConfig?->name }}</td>
-                        <td><input form="ident-{{ $i->id }}" type="text" name="email" value="{{ $i->email }}"></td>
-                        <td><input form="ident-{{ $i->id }}" type="text" name="account_id" value="{{ $i->account_id }}"></td>
-                        <td><input form="ident-{{ $i->id }}" type="password" name="api_token" placeholder="{{ $i->api_token ? '(set — leave blank to keep)' : '(empty)' }}"></td>
-                        <td class="actions">
-                            <button form="ident-{{ $i->id }}" type="submit" class="btn sm primary">Save</button>
-                            <button form="ident-del-{{ $i->id }}" type="submit" class="btn sm danger">Remove</button>
-                        </td>
+                        <th style="width:22%;">Agent</th>
+                        <th style="width:8%;">Role</th>
+                        <th style="width:22%;">Labels (comma-separated)</th>
+                        <th>Working directories</th>
+                        <th style="width:80px; text-align:center;">Enabled</th>
+                        <th class="actions" style="width:140px;"></th>
                     </tr>
-                @empty
-                    <tr><td colspan="5" style="color:#6b7280;">No identities yet.</td></tr>
-                @endforelse
+                </thead>
+                <tbody>
+                    @foreach ($agents as $agent)
+                        @php($attachedIds = $agentPathMap[$agent->id] ?? [])
+                        <tr class="agent-row">
+                            <td>
+                                @if (! empty($workingRoles[$agent->role]))
+                                    <span class="agent-pulse" title="Working on a task right now"></span>
+                                @endif
+                                <strong>{{ $agent->name }}</strong>
+                                @if (! empty($workingRoles[$agent->role]))
+                                    <span class="tag" style="background:#dcfce7;color:#166534;">working…</span>
+                                @endif
+                            </td>
+                            <td><span class="tag">{{ $agent->role }}</span></td>
+                            <td>
+                                <input type="text"
+                                       name="agents[{{ $agent->id }}][labels]"
+                                       value="{{ is_array($agent->labels ?? null) ? implode(',', $agent->labels) : '' }}"
+                                       placeholder="backend,api"
+                                       style="width:100%;">
+                            </td>
+                            <td>
+                                @if ($project->paths->isNotEmpty())
+                                    <div class="path-chips">
+                                        @foreach ($project->paths as $p)
+                                            <label class="path-chip" title="{{ $p->path }}">
+                                                <input type="checkbox"
+                                                       name="agents[{{ $agent->id }}][project_path_ids][]"
+                                                       value="{{ $p->id }}"
+                                                       @checked(in_array($p->id, $attachedIds, true))>
+                                                <span>{{ $p->label ?: $p->path }}</span>
+                                            </label>
+                                        @endforeach
+                                    </div>
+                                @else
+                                    <span class="muted" style="font-size:12px;">no paths yet</span>
+                                @endif
+                            </td>
+                            <td style="text-align:center;">
+                                {{-- Hidden field guarantees a 0 when checkbox unchecked --}}
+                                <input type="hidden" name="agents[{{ $agent->id }}][enabled]" value="0">
+                                <input type="checkbox" name="agents[{{ $agent->id }}][enabled]" value="1" @checked($agent->enabled)>
+                            </td>
+                            <td class="actions">
+                                <button type="button" class="btn sm" data-agent-edit-toggle="{{ $agent->id }}">Edit</button>
+                            </td>
+                        </tr>
+                    @endforeach
                 </tbody>
             </table>
 
-            @php($takenTrackerIds = $agent->identities->pluck('tracker_config_id')->all())
-            @php($availableTrackersForAgent = $availableTrackers->reject(fn ($t) => in_array($t->id, $takenTrackerIds, true)))
-            @if ($availableTrackersForAgent->isNotEmpty())
-                <form method="POST" action="{{ route('admin.projects.agents.identities.store', [$project, $agent]) }}" style="margin-top:10px;">
-                    @csrf
-                    <h4 style="font-size:13px; margin:0 0 6px;">Add identity</h4>
+            <div class="submit-row" style="margin-top:14px;">
+                <button type="submit" class="btn primary">Save all changes</button>
+                <span class="help" style="margin-left:10px;">Edits labels, paths, and enabled-state for every agent at once. Use <em>Edit</em> for skill, role, driver, identities.</span>
+            </div>
+        </form>
+
+        {{-- Per-agent detail panels (skill / driver / identities / danger zone). --}}
+        {{-- Kept outside the bulk form because forms cannot nest. --}}
+        @foreach ($agents as $agent)
+            @php($attachedIds = $agentPathMap[$agent->id] ?? [])
+            <div id="agent-edit-{{ $agent->id }}" class="agent-detail-panel" style="display:none;">
+                <div class="card-head" style="margin-top:0;">
+                    <h3 style="margin:0;">Edit {{ $agent->name }} <span class="tag">{{ $agent->role }}</span></h3>
+                    <button type="button" class="btn sm ghost" data-agent-edit-toggle="{{ $agent->id }}">Close</button>
+                </div>
+
+                <form method="POST" action="{{ route('admin.projects.agents.update', [$project, $agent]) }}" style="margin-top:12px;">
+                    @csrf @method('PUT')
                     <div class="row">
                         <div class="field">
-                            <label>Tracker</label>
-                            <select name="tracker_config_id" required>
-                                <option value="">— choose —</option>
-                                @foreach ($availableTrackersForAgent as $t)
-                                    <option value="{{ $t->id }}">{{ $t->name }}</option>
+                            <label>Name</label>
+                            <input type="text" name="name" value="{{ $agent->name }}" required>
+                        </div>
+                        <div class="field">
+                            <label>Role</label>
+                            <select name="role" required>
+                                @foreach ($roles as $r)
+                                    <option value="{{ $r->value }}" @selected($agent->role === $r->value)>{{ $r->value }}</option>
                                 @endforeach
                             </select>
                         </div>
                         <div class="field">
-                            <label>Email</label>
-                            <input type="email" name="email">
+                            <label>AI driver</label>
+                            <select name="driver_id">
+                                <option value="">(default)</option>
+                                @foreach ($drivers as $d)
+                                    <option value="{{ $d->id }}" @selected($agent->driver_id == $d->id)>{{ $d->name }}</option>
+                                @endforeach
+                            </select>
                         </div>
-                        <div class="field">
-                            <label>API token</label>
-                            <input type="password" name="api_token" autocomplete="new-password">
+                    </div>
+
+                    {{-- Mirror labels/paths/enabled here so this form stays self-contained. --}}
+                    <div class="row">
+                        <div class="field full">
+                            <label>Labels (comma-separated)</label>
+                            <input type="text" name="labels" value="{{ is_array($agent->labels ?? null) ? implode(',', $agent->labels) : '' }}" placeholder="backend,api">
                         </div>
-                        <div class="field">
-                            <label>Account ID</label>
-                            <input type="text" name="account_id">
+                    </div>
+
+                    <div class="row">
+                        <div class="field full">
+                            <label>Class override (optional)</label>
+                            <input type="text" name="class_override" value="{{ $agent->class_override }}" placeholder="App\Agents\Roles\YourCustomAgent">
                         </div>
-                        <div class="field" style="flex:0 0 auto; align-self:flex-end;">
-                            <button class="btn primary">Add</button>
+                    </div>
+
+                    <div class="row">
+                        <div class="field full">
+                            <label>Skill (system prompt)</label>
+                            <textarea name="skill" rows="10" required>{{ $agent->skill }}</textarea>
+                        </div>
+                    </div>
+
+                    <div class="row">
+                        <div class="field full">
+                            <label>Working directories (paths within this project)</label>
+                            @if ($project->paths->isNotEmpty())
+                                <select name="project_path_ids[]" multiple size="{{ min(6, max(3, $project->paths->count())) }}">
+                                    @foreach ($project->paths as $p)
+                                        <option value="{{ $p->id }}" @selected(in_array($p->id, $attachedIds, true))>{{ $p->label ?: $p->path }} — <code>{{ $p->path }}</code></option>
+                                    @endforeach
+                                </select>
+                                <div class="help">Hold ⌘ / Ctrl to multi-select. Empty = delegation-only.</div>
+                            @else
+                                <p class="help" style="margin:0;">No working directories on this project.</p>
+                            @endif
+                        </div>
+                    </div>
+
+                    <div class="row">
+                        <div class="field" style="flex:0 0 auto;">
+                            <label><input type="checkbox" name="enabled" value="1" @checked($agent->enabled)> Enabled</label>
+                        </div>
+                        <div class="field" style="flex:0 0 auto; align-self:flex-end; margin-left:auto;">
+                            <button type="submit" class="btn primary">Save changes</button>
                         </div>
                     </div>
                 </form>
-            @endif
 
-            <div style="margin-top:14px; display:flex; gap:8px;">
-                <form method="POST" action="{{ route('admin.projects.agents.detach', [$project, $agent]) }}"
-                      onsubmit="return confirm('Detach {{ $agent->name }} from all paths in this project?');">
-                    @csrf @method('DELETE')
-                    <button type="submit" class="btn sm">Detach from project</button>
-                </form>
-                <form method="POST" action="{{ route('admin.projects.agents.destroy', [$project, $agent]) }}"
-                      onsubmit="return confirm('Permanently delete agent {{ $agent->name }}? This removes the agent from every project.');">
-                    @csrf @method('DELETE')
-                    <button type="submit" class="btn sm danger">Delete agent</button>
-                </form>
+                {{-- Identities for this agent --}}
+                <h3 style="font-size:14px; margin:18px 0 8px;">Tracker identities</h3>
+
+                @foreach ($agent->identities as $i)
+                    <form id="ident-{{ $i->id }}" method="POST" action="{{ route('admin.projects.agents.identities.update', [$project, $agent, $i]) }}">
+                        @csrf @method('PUT')
+                    </form>
+                    <form id="ident-del-{{ $i->id }}" method="POST" action="{{ route('admin.projects.agents.identities.destroy', [$project, $agent, $i]) }}" onsubmit="return confirm('Remove identity?');">
+                        @csrf @method('DELETE')
+                    </form>
+                @endforeach
+
+                <table>
+                    <thead><tr><th>Tracker</th><th>Email</th><th>Account ID</th><th>Token</th><th></th></tr></thead>
+                    <tbody>
+                    @forelse ($agent->identities as $i)
+                        <tr>
+                            <td>{{ $i->trackerConfig?->name }}</td>
+                            <td><input form="ident-{{ $i->id }}" type="text" name="email" value="{{ $i->email }}"></td>
+                            <td><input form="ident-{{ $i->id }}" type="text" name="account_id" value="{{ $i->account_id }}"></td>
+                            <td><input form="ident-{{ $i->id }}" type="password" name="api_token" placeholder="{{ $i->api_token ? '(set — leave blank to keep)' : '(empty)' }}"></td>
+                            <td class="actions">
+                                <button form="ident-{{ $i->id }}" type="submit" class="btn sm primary">Save</button>
+                                <button form="ident-del-{{ $i->id }}" type="submit" class="btn sm danger">Remove</button>
+                            </td>
+                        </tr>
+                    @empty
+                        <tr><td colspan="5" style="color:#6b7280;">No identities yet.</td></tr>
+                    @endforelse
+                    </tbody>
+                </table>
+
+                @php($takenTrackerIds = $agent->identities->pluck('tracker_config_id')->all())
+                @php($availableTrackersForAgent = $availableTrackers->reject(fn ($t) => in_array($t->id, $takenTrackerIds, true)))
+                @if ($availableTrackersForAgent->isNotEmpty())
+                    <form method="POST" action="{{ route('admin.projects.agents.identities.store', [$project, $agent]) }}" style="margin-top:10px;">
+                        @csrf
+                        <h4 style="font-size:13px; margin:0 0 6px;">Add identity</h4>
+                        <div class="row">
+                            <div class="field">
+                                <label>Tracker</label>
+                                <select name="tracker_config_id" required>
+                                    <option value="">— choose —</option>
+                                    @foreach ($availableTrackersForAgent as $t)
+                                        <option value="{{ $t->id }}">{{ $t->name }}</option>
+                                    @endforeach
+                                </select>
+                            </div>
+                            <div class="field">
+                                <label>Email</label>
+                                <input type="email" name="email">
+                            </div>
+                            <div class="field">
+                                <label>API token</label>
+                                <input type="password" name="api_token" autocomplete="new-password">
+                            </div>
+                            <div class="field">
+                                <label>Account ID</label>
+                                <input type="text" name="account_id">
+                            </div>
+                            <div class="field" style="flex:0 0 auto; align-self:flex-end;">
+                                <button class="btn primary">Add</button>
+                            </div>
+                        </div>
+                    </form>
+                @endif
+
+                <div style="margin-top:14px; display:flex; gap:8px;">
+                    <form method="POST" action="{{ route('admin.projects.agents.detach', [$project, $agent]) }}"
+                          onsubmit="return confirm('Detach {{ $agent->name }} from all paths in this project?');">
+                        @csrf @method('DELETE')
+                        <button type="submit" class="btn sm">Detach from project</button>
+                    </form>
+                    <form method="POST" action="{{ route('admin.projects.agents.destroy', [$project, $agent]) }}"
+                          onsubmit="return confirm('Permanently delete agent {{ $agent->name }}? This removes the agent from every project.');">
+                        @csrf @method('DELETE')
+                        <button type="submit" class="btn sm danger">Delete agent</button>
+                    </form>
+                </div>
             </div>
-        </details>
-    @endforeach
+        @endforeach
+    @endif
 
     @if ($agents->isEmpty())
         <p style="color:#6b7280;">No agents on this project yet — click <em>Seed default agents</em> or <em>+ New agent</em>.</p>
@@ -491,6 +580,18 @@
     });
     syncHint();
 })();
+
+// Toggle per-agent detail panel from the inline-table "Edit" button.
+document.querySelectorAll('[data-agent-edit-toggle]').forEach(btn => {
+    btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-agent-edit-toggle');
+        const panel = document.getElementById('agent-edit-' + id);
+        if (!panel) return;
+        const open = panel.style.display !== 'none';
+        panel.style.display = open ? 'none' : '';
+        if (! open) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+});
 </script>
 
 @endif

@@ -7,6 +7,7 @@ use App\Models\AiDriver;
 use App\Models\Project;
 use App\Models\TrackerConfig;
 use App\Models\User;
+use Illuminate\Support\Facades\DB;
 
 function makeAdmin(): User
 {
@@ -123,4 +124,50 @@ it('attaches an agent to a project via the admin form', function (): void {
         ->assertRedirect();
 
     expect($project->agents()->count())->toBe(1);
+});
+
+it('bulk-updates agents — labels, paths, and enabled — in one request', function (): void {
+    $this->actingAs(makeAdmin());
+    $tracker = TrackerConfig::create(['name' => 't', 'type' => 'jira']);
+    $project = Project::create(['name' => 'p', 'tracker_config_id' => $tracker->id, 'tracker_project_key' => 'X']);
+    $driver = AiDriver::create(['name' => 'd', 'transport' => 'cli', 'binary' => 'echo']);
+
+    $pathA = $project->paths()->create(['path' => '/tmp/a', 'label' => 'A']);
+    $pathB = $project->paths()->create(['path' => '/tmp/b', 'label' => 'B']);
+
+    $a = Agent::create(['name' => 'a1', 'role' => 'backend', 'skill' => 's', 'driver_id' => $driver->id, 'enabled' => true]);
+    $b = Agent::create(['name' => 'b1', 'role' => 'frontend', 'skill' => 's', 'driver_id' => $driver->id, 'enabled' => true]);
+
+    // Attach both initially with no paths so the bulk update is the one
+    // that introduces path bindings.
+    $this->post(route('admin.projects.agents.attach', $project), ['agent_id' => $a->id]);
+    $this->post(route('admin.projects.agents.attach', $project), ['agent_id' => $b->id]);
+
+    $this->put(route('admin.projects.agents.bulk-update', $project), [
+        'agents' => [
+            $a->id => [
+                'labels' => 'backend,api',
+                'enabled' => '0',
+                'project_path_ids' => [$pathA->id, $pathB->id],
+            ],
+            $b->id => [
+                'labels' => '',
+                'enabled' => '1',
+                'project_path_ids' => [$pathA->id],
+            ],
+        ],
+    ])->assertRedirect();
+
+    $a->refresh();
+    $b->refresh();
+
+    expect($a->labels)->toBe(['backend', 'api']);
+    expect($a->enabled)->toBeFalse();
+    expect(DB::table('agent_project_path')->where('agent_id', $a->id)->where('project_id', $project->id)->whereNotNull('project_path_id')->pluck('project_path_id')->sort()->values()->all())
+        ->toBe([$pathA->id, $pathB->id]);
+
+    expect($b->labels)->toBeNull();
+    expect($b->enabled)->toBeTrue();
+    expect(DB::table('agent_project_path')->where('agent_id', $b->id)->where('project_id', $project->id)->whereNotNull('project_path_id')->pluck('project_path_id')->all())
+        ->toBe([$pathA->id]);
 });

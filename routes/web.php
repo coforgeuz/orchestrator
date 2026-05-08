@@ -5,11 +5,11 @@ declare(strict_types=1);
 use App\Http\Controllers\Admin\AiDriverController;
 use App\Http\Controllers\Admin\DashboardController;
 use App\Http\Controllers\Admin\LogController;
-use App\Http\Controllers\Admin\SystemLogController;
 use App\Http\Controllers\Admin\ProcessController;
 use App\Http\Controllers\Admin\ProjectController;
 use App\Http\Controllers\Admin\RunController;
 use App\Http\Controllers\Admin\SettingController;
+use App\Http\Controllers\Admin\SystemLogController;
 use App\Http\Controllers\Admin\TrackerConfigController;
 use App\Http\Controllers\Auth\LoginController;
 use Illuminate\Support\Facades\Route;
@@ -38,9 +38,9 @@ Route::middleware('auth')->prefix('admin')->name('admin.')->group(function (): v
     Route::get('system-logs.json', [SystemLogController::class, 'stream'])->name('system-logs.json');
     Route::post('system-logs/clear', [SystemLogController::class, 'clear'])->name('system-logs.clear');
 
-    Route::post('processes/restart-all',       [ProcessController::class, 'restartAll'])->name('processes.restart-all');
-    Route::post('processes/{service}/start',   [ProcessController::class, 'start'])->name('processes.start');
-    Route::post('processes/{service}/stop',    [ProcessController::class, 'stop'])->name('processes.stop');
+    Route::post('processes/restart-all', [ProcessController::class, 'restartAll'])->name('processes.restart-all');
+    Route::post('processes/{service}/start', [ProcessController::class, 'start'])->name('processes.start');
+    Route::post('processes/{service}/stop', [ProcessController::class, 'stop'])->name('processes.stop');
     Route::post('processes/{service}/restart', [ProcessController::class, 'restart'])->name('processes.restart');
 
     Route::get('settings', [SettingController::class, 'index'])->name('settings.index');
@@ -58,6 +58,7 @@ Route::middleware('auth')->prefix('admin')->name('admin.')->group(function (): v
     Route::post('projects/{project}/agents/attach', [ProjectController::class, 'attachAgent'])->name('projects.agents.attach');
     Route::delete('projects/{project}/agents/{agent}', [ProjectController::class, 'detachAgent'])->name('projects.agents.detach');
     Route::post('projects/{project}/agents', [ProjectController::class, 'storeAgent'])->name('projects.agents.store');
+    Route::put('projects/{project}/agents/bulk', [ProjectController::class, 'bulkUpdateAgents'])->name('projects.agents.bulk-update');
     Route::put('projects/{project}/agents/{agent}', [ProjectController::class, 'updateAgent'])->name('projects.agents.update');
     Route::delete('projects/{project}/agents/{agent}/delete', [ProjectController::class, 'destroyAgent'])->name('projects.agents.destroy');
     Route::post('projects/{project}/agents/seed-defaults', [ProjectController::class, 'seedDefaultAgents'])->name('projects.agents.seed-defaults');

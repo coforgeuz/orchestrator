@@ -316,6 +316,12 @@
         function updateTasks(tasks) {
             const body = document.getElementById('subtasks-body');
             if (!body) return;
+            if (!tasks.length) {
+                if (!document.getElementById('subtasks-empty-row')) {
+                    body.innerHTML = '<tr id="subtasks-empty-row"><td colspan="7" class="empty" style="text-align:center;">No subtasks created yet.</td></tr>';
+                }
+                return;
+            }
             body.innerHTML = tasks.map(t => {
                 const logsLink = t.logs_url
                     ? `<a class="btn sm ghost" href="${escapeHtml(t.logs_url)}">Logs</a>`
