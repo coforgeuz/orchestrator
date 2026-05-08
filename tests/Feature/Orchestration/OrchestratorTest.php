@@ -2,11 +2,13 @@
 
 declare(strict_types=1);
 
-use App\AI\Contracts\LlmDriver;
-use App\AI\Contracts\ProviderRegistry;
 use App\Agents\AgentFactory;
 use App\Agents\Role;
 use App\Agents\Roles\ProjectManagerAgent;
+use App\AI\Contracts\LlmDriver;
+use App\AI\Contracts\ProviderRegistry;
+use App\GitHub\BranchNamer;
+use App\GitHub\WorktreeManager;
 use App\Models\Agent as AgentModel;
 use App\Models\AgentMessage;
 use App\Models\AiDriver;
@@ -23,26 +25,62 @@ use App\Support\ProjectResolver;
 use App\Tasks\Contracts\TaskTracker;
 use App\Tasks\Contracts\TrackerRegistry;
 use App\Tasks\TaskItem;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Queue;
+use Tests\Support\FakeCommandRunner;
 use Tests\Support\FakeLlmDriver;
+use Tests\TestCase;
+
+uses(TestCase::class, RefreshDatabase::class);
 
 function makeStubTrackerRegistry(): TrackerRegistry
 {
-    $tracker = new class implements TaskTracker {
-        public function name(): string { return 'jira'; }
-        public function searchOpenTasks(): array { return []; }
-        public function getTransitions(string $taskId): array { return []; }
+    $tracker = new class implements TaskTracker
+    {
+        public function name(): string
+        {
+            return 'jira';
+        }
+
+        public function searchOpenTasks(): array
+        {
+            return [];
+        }
+
+        public function getTransitions(string $taskId): array
+        {
+            return [];
+        }
+
         public function transition(string $taskId, string $targetStatusName): void {}
+
         public function addComment(string $taskId, string $body, ?Role $author = null): void {}
+
         public function assign(string $taskId, Role $assignee, ?Role $author = null): void {}
+
         public function unassign(string $taskId): void {}
+
         public function removeLabels(string $taskId, array $labels): void {}
-        public function isResolved(string $taskId): bool { return false; }
+
+        public function isResolved(string $taskId): bool
+        {
+            return false;
+        }
     };
-    return new class($tracker) implements TrackerRegistry {
+
+    return new class($tracker) implements TrackerRegistry
+    {
         public function __construct(private TaskTracker $tracker) {}
-        public function for(Project $project): TaskTracker { return $this->tracker; }
-        public function types(): array { return ['jira']; }
+
+        public function for(Project $project): TaskTracker
+        {
+            return $this->tracker;
+        }
+
+        public function types(): array
+        {
+            return ['jira'];
+        }
     };
 }
 
@@ -61,13 +99,16 @@ function makePmProject(): Project
         'enabled' => true,
     ]);
     $project->agents()->attach($pm->id);
+
     return $project;
 }
 
 function makeOrchestratorWithPmResponse(string $pmJson): Orchestrator
 {
-    $registry = new class($pmJson) implements ProviderRegistry {
+    $registry = new class($pmJson) implements ProviderRegistry
+    {
         public function __construct(private readonly string $pmJson) {}
+
         public function resolve(?string $driverName = null): LlmDriver
         {
             return new FakeLlmDriver(responses: [$this->pmJson], name: 'fake-pm');
@@ -76,10 +117,12 @@ function makeOrchestratorWithPmResponse(string $pmJson): Orchestrator
 
     return new Orchestrator(
         new AgentFactory($registry),
-        new ProjectResolver(),
-        new PromptComposer(),
+        new ProjectResolver,
+        new PromptComposer,
         makeStubTrackerRegistry(),
-        new DependencyChecker(),
+        new DependencyChecker,
+        new WorktreeManager(new FakeCommandRunner),
+        new BranchNamer,
     );
 }
 
@@ -111,7 +154,8 @@ it('creates a Run scoped to the project and persists the payload', function (): 
 
     expect(Run::count())->toBe(1);
     expect($run->project_id)->toBe($project->id);
-    expect($run->working_dir)->toBe(sys_get_temp_dir());
+    // working_dir is now a per-Run worktree path sibling to the project path.
+    expect($run->working_dir)->toStartWith(sys_get_temp_dir().'-worktrees'.DIRECTORY_SEPARATOR);
     expect($run->status)->toBe(Run::STATUS_RUNNING);
 });
 
