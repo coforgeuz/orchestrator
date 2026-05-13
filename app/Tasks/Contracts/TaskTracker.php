@@ -64,6 +64,18 @@ interface TaskTracker
     public function unassign(string $taskId): void;
 
     /**
+     * List tracker-side projects the configured workspace credentials can
+     * see. Used by the admin UI to populate the project-key dropdown when
+     * creating/editing an ai-team project, so operators don't have to
+     * remember the key by hand. Trackers that don't expose a project
+     * listing should return an empty list — the UI falls back to manual
+     * entry in that case.
+     *
+     * @return list<array{key: string, name: string}>
+     */
+    public function listProjects(): array;
+
+    /**
      * Remove the given labels/tags from the task. Best-effort: trackers
      * that don't support labels, or that error on a missing label, must
      * log and continue rather than throw — finalisation must never fail

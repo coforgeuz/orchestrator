@@ -5,13 +5,16 @@ declare(strict_types=1);
 namespace App\Tasks\Trackers\Jira;
 
 use App\Agents\Role;
+use App\Jira\AdfBuilder;
 use App\Jira\AdfFlattener;
 use App\Jira\JqlBuilder;
 use App\Support\AiTeamLog;
 use App\Tasks\Contracts\TaskTracker;
 use App\Tasks\TaskComment;
 use App\Tasks\TaskItem;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
 
@@ -29,9 +32,9 @@ final class JiraTracker implements TaskTracker
      * @param  list<string>  $minPriorities  case-insensitive Jira priority
      *                                       names to keep; [] = accept all.
      * @param  array<string, array{email?: string, token?: string, accountId?: string}>  $identities
-     *         Per-role Jira credentials keyed by Role->value. Used by
-     *         addComment() and assign() to route per-agent identity.
-     *         Missing/blank entries fall back to the service account.
+     *                                                                                                Per-role Jira credentials keyed by Role->value. Used by
+     *                                                                                                addComment() and assign() to route per-agent identity.
+     *                                                                                                Missing/blank entries fall back to the service account.
      * @param  list<string>  $labels  Union of every agent label configured
      *                                on this project. Rendered into the
      *                                {labels} JQL token so labeled-but-
@@ -62,15 +65,15 @@ final class JiraTracker implements TaskTracker
     public function searchOpenTasks(): array
     {
         $jql = $this->jql->build($this->jqlTemplate, [
-            'project'   => $this->projectKey,
+            'project' => $this->projectKey,
             'assignees' => $this->renderAssigneeList(),
-            'labels'    => $this->renderLabelList(),
+            'labels' => $this->renderLabelList(),
         ]);
 
         $response = $this->client()
-            ->get($this->baseUrl . '/rest/api/3/search/jql', [
-                'jql'        => $jql,
-                'fields'     => implode(',', $this->fields),
+            ->get($this->baseUrl.'/rest/api/3/search/jql', [
+                'jql' => $jql,
+                'fields' => implode(',', $this->fields),
                 'maxResults' => $this->maxResults,
             ])
             ->throw();
@@ -96,8 +99,7 @@ final class JiraTracker implements TaskTracker
         $items = array_values($items);
         usort(
             $items,
-            static fn (TaskItem $a, TaskItem $b): int
-                => self::priorityRank($a->priority) <=> self::priorityRank($b->priority)
+            static fn (TaskItem $a, TaskItem $b): int => self::priorityRank($a->priority) <=> self::priorityRank($b->priority)
         );
 
         return $items;
@@ -124,7 +126,8 @@ final class JiraTracker implements TaskTracker
         if ($ids === []) {
             return 'currentUser()';
         }
-        return implode(', ', array_map(static fn (string $id): string => '"' . $id . '"', $ids));
+
+        return implode(', ', array_map(static fn (string $id): string => '"'.$id.'"', $ids));
     }
 
     /**
@@ -143,7 +146,8 @@ final class JiraTracker implements TaskTracker
         if ($clean === []) {
             return '"__ai_team_no_labels__"';
         }
-        return implode(', ', array_map(static fn (string $l): string => '"' . $l . '"', $clean));
+
+        return implode(', ', array_map(static fn (string $l): string => '"'.$l.'"', $clean));
     }
 
     /**
@@ -154,18 +158,18 @@ final class JiraTracker implements TaskTracker
     {
         return match (strtolower(trim($name))) {
             'highest', 'blocker' => 1,
-            'high', 'critical'   => 2,
-            'medium', 'normal'   => 3,
-            'low'                => 4,
-            'lowest', 'trivial'  => 5,
-            default              => 99,
+            'high', 'critical' => 2,
+            'medium', 'normal' => 3,
+            'low' => 4,
+            'lowest', 'trivial' => 5,
+            default => 99,
         };
     }
 
     public function getTransitions(string $taskId): array
     {
         $response = $this->client()
-            ->get($this->baseUrl . "/rest/api/3/issue/{$taskId}/transitions")
+            ->get($this->baseUrl."/rest/api/3/issue/{$taskId}/transitions")
             ->throw();
 
         $rows = (array) data_get($response->json(), 'transitions', []);
@@ -175,8 +179,8 @@ final class JiraTracker implements TaskTracker
         // Jira workflows often differ ("Move to Review" vs status "In Review").
         return array_values(array_map(
             static fn (array $t): array => [
-                'id'      => (string) ($t['id'] ?? ''),
-                'name'    => (string) ($t['name'] ?? ''),
+                'id' => (string) ($t['id'] ?? ''),
+                'name' => (string) ($t['name'] ?? ''),
                 'to_name' => (string) data_get($t, 'to.name', ''),
             ],
             $rows,
@@ -193,10 +197,11 @@ final class JiraTracker implements TaskTracker
 
         if ($match !== null) {
             $this->client()
-                ->post($this->baseUrl . "/rest/api/3/issue/{$taskId}/transitions", [
+                ->post($this->baseUrl."/rest/api/3/issue/{$taskId}/transitions", [
                     'transition' => ['id' => $match['id']],
                 ])
                 ->throw();
+
             return;
         }
 
@@ -207,7 +212,7 @@ final class JiraTracker implements TaskTracker
 
         throw new RuntimeException(
             "No transition matching '{$targetStatusName}' available for task {$taskId}. "
-            . "Available: {$available}."
+            ."Available: {$available}."
         );
     }
 
@@ -218,7 +223,7 @@ final class JiraTracker implements TaskTracker
     {
         foreach ($transitions as $t) {
             $name = mb_strtolower($t['name'], 'UTF-8');
-            $to   = mb_strtolower($t['to_name'], 'UTF-8');
+            $to = mb_strtolower($t['to_name'], 'UTF-8');
 
             if ($exact) {
                 if ($name === $needle || $to === $needle) {
@@ -237,15 +242,8 @@ final class JiraTracker implements TaskTracker
     public function addComment(string $taskId, string $body, ?Role $author = null): void
     {
         $this->client($author)
-            ->post($this->baseUrl . "/rest/api/3/issue/{$taskId}/comment", [
-                'body' => [
-                    'type'    => 'doc',
-                    'version' => 1,
-                    'content' => [[
-                        'type'    => 'paragraph',
-                        'content' => [['type' => 'text', 'text' => $body]],
-                    ]],
-                ],
+            ->post($this->baseUrl."/rest/api/3/issue/{$taskId}/comment", [
+                'body' => (new AdfBuilder)->fromText($body),
             ])
             ->throw();
     }
@@ -265,29 +263,84 @@ final class JiraTracker implements TaskTracker
         if ($accountId === '') {
             AiTeamLog::warning('[ai-team] jira assign skipped (no accountId configured)', [
                 'issue_key' => $taskId,
-                'assignee'  => $assignee->value,
+                'assignee' => $assignee->value,
             ]);
+
             return;
         }
 
         if ($roleAccountId === '') {
             AiTeamLog::info('[ai-team] jira assign falling back to service accountId', [
                 'issue_key' => $taskId,
-                'assignee'  => $assignee->value,
+                'assignee' => $assignee->value,
             ]);
         }
 
         $this->client($author)
-            ->put($this->baseUrl . "/rest/api/3/issue/{$taskId}/assignee", [
+            ->put($this->baseUrl."/rest/api/3/issue/{$taskId}/assignee", [
                 'accountId' => $accountId,
             ])
             ->throw();
     }
 
+    /**
+     * Page through /rest/api/3/project/search and return every project the
+     * configured credentials can see. Jira Cloud caps page size at 50 and
+     * exposes pagination via {startAt, total, isLast}; we read until isLast
+     * or until we hit a hard cap so a runaway tenant can't hang the form
+     * load. Service-account creds only — agent identities don't matter for
+     * a workspace-wide listing.
+     */
+    public function listProjects(): array
+    {
+        $out = [];
+        $startAt = 0;
+        $perPage = 50;
+        $hardCap = 1000;
+
+        while (count($out) < $hardCap) {
+            $response = $this->client()
+                ->get($this->baseUrl.'/rest/api/3/project/search', [
+                    'startAt' => $startAt,
+                    'maxResults' => $perPage,
+                    'orderBy' => 'name',
+                ])
+                ->throw();
+
+            $payload = $response->json();
+            $values = (array) data_get($payload, 'values', []);
+
+            foreach ($values as $row) {
+                $key = trim((string) data_get($row, 'key', ''));
+                $name = trim((string) data_get($row, 'name', ''));
+                if ($key === '') {
+                    continue;
+                }
+                $out[] = ['key' => $key, 'name' => $name !== '' ? $name : $key];
+            }
+
+            $fetched = count($values);
+            if ($fetched === 0) {
+                break;
+            }
+            $startAt += $fetched;
+
+            // Trust isLast when Jira provides it; otherwise fall back to
+            // "fewer than perPage means done" so trackers that omit the
+            // field can't trigger an infinite loop.
+            $isLast = data_get($payload, 'isLast');
+            if ($isLast === true || ($isLast === null && $fetched < $perPage)) {
+                break;
+            }
+        }
+
+        return $out;
+    }
+
     public function unassign(string $taskId): void
     {
         $this->client()
-            ->put($this->baseUrl . "/rest/api/3/issue/{$taskId}/assignee", [
+            ->put($this->baseUrl."/rest/api/3/issue/{$taskId}/assignee", [
                 'accountId' => null,
             ])
             ->throw();
@@ -296,7 +349,7 @@ final class JiraTracker implements TaskTracker
     public function isResolved(string $taskId): bool
     {
         $response = $this->client()
-            ->get($this->baseUrl . "/rest/api/3/issue/{$taskId}", [
+            ->get($this->baseUrl."/rest/api/3/issue/{$taskId}", [
                 'fields' => 'status',
             ])
             ->throw();
@@ -325,7 +378,7 @@ final class JiraTracker implements TaskTracker
 
         try {
             $this->client()
-                ->put($this->baseUrl . "/rest/api/3/issue/{$taskId}", [
+                ->put($this->baseUrl."/rest/api/3/issue/{$taskId}", [
                     'update' => [
                         'labels' => array_map(
                             static fn (string $l): array => ['remove' => $l],
@@ -337,7 +390,7 @@ final class JiraTracker implements TaskTracker
         } catch (\Throwable $e) {
             AiTeamLog::warning("[ai-team] jira removeLabels failed: {$e->getMessage()}", [
                 'issue_key' => $taskId,
-                'labels'    => $clean,
+                'labels' => $clean,
                 'exception' => $e::class,
             ]);
         }
@@ -373,8 +426,8 @@ final class JiraTracker implements TaskTracker
         $sortedLabels = $labels;
         sort($sortedLabels, SORT_STRING);
         $fingerprint = (string) ($fields['statuscategorychangedate'] ?? '')
-            . '|updated:' . (string) ($fields['updated'] ?? '')
-            . '|labels:' . implode(',', array_map('strtolower', $sortedLabels));
+            .'|updated:'.(string) ($fields['updated'] ?? '')
+            .'|labels:'.implode(',', array_map('strtolower', $sortedLabels));
 
         return new TaskItem(
             id: $key,
@@ -412,13 +465,15 @@ final class JiraTracker implements TaskTracker
             // Jira Cloud's /search/jql occasionally stalls; retry transient
             // network/5xx failures so a single hiccup doesn't kill the tick.
             ->retry(3, 1000, function (\Throwable $e): bool {
-                if ($e instanceof \Illuminate\Http\Client\ConnectionException) {
+                if ($e instanceof ConnectionException) {
                     return true;
                 }
-                if ($e instanceof \Illuminate\Http\Client\RequestException) {
+                if ($e instanceof RequestException) {
                     $status = $e->response?->status() ?? 0;
+
                     return $status === 0 || $status === 408 || $status === 429 || $status >= 500;
                 }
+
                 return false;
             }, throw: false);
     }

@@ -7,6 +7,7 @@ namespace App\Tasks;
 use App\Jira\AdfFlattener;
 use App\Jira\JqlBuilder;
 use App\Models\Project;
+use App\Models\TrackerConfig;
 use App\Tasks\Contracts\TaskTracker;
 use App\Tasks\Contracts\TrackerRegistry;
 use App\Tasks\Trackers\Jira\JiraTracker;
@@ -49,6 +50,49 @@ final class TrackerManager implements TrackerRegistry
         return ['jira'];
     }
 
+    public function forConfig(TrackerConfig $config): TaskTracker
+    {
+        if (! $config->enabled) {
+            throw new RuntimeException("Tracker config '{$config->name}' is disabled.");
+        }
+
+        return match ($config->type) {
+            'jira' => $this->makeJiraFromConfig($config),
+            default => throw new RuntimeException(
+                "Tracker type '{$config->type}' is not supported yet."
+            ),
+        };
+    }
+
+    /**
+     * Build a JiraTracker from a TrackerConfig alone — no project, no
+     * agent identities. Project-scoped fields (projectKey, jqlTemplate,
+     * labels) get empty defaults: this constructor path is only used by
+     * workspace-level endpoints like listProjects() that never touch
+     * those fields.
+     */
+    private function makeJiraFromConfig(TrackerConfig $config): JiraTracker
+    {
+        $opts = (array) ($config->options ?? []);
+
+        return new JiraTracker(
+            adf: $this->container->make(AdfFlattener::class),
+            jql: $this->container->make(JqlBuilder::class),
+            baseUrl: rtrim((string) $config->base_url, '/'),
+            email: (string) $config->email,
+            token: (string) $config->api_token,
+            projectKey: '',
+            jqlTemplate: '',
+            fields: [],
+            maxResults: (int) ($opts['max_results'] ?? 50),
+            timeout: (int) ($opts['timeout'] ?? 30),
+            minPriorities: [],
+            identities: [],
+            accountId: (string) $config->account_id,
+            labels: [],
+        );
+    }
+
     private function makeJira(Project $project): JiraTracker
     {
         $config = $project->trackerConfig;
@@ -72,8 +116,8 @@ final class TrackerManager implements TrackerRegistry
             $identity = $agent->identities->firstWhere('tracker_config_id', $config->id);
             if ($identity !== null) {
                 $identities[$agent->role] = [
-                    'email'     => (string) $identity->email,
-                    'token'     => (string) $identity->api_token,
+                    'email' => (string) $identity->email,
+                    'token' => (string) $identity->api_token,
                     'accountId' => (string) $identity->account_id,
                 ];
             }

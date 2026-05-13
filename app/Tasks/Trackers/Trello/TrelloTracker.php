@@ -71,4 +71,9 @@ final class TrelloTracker implements TaskTracker
     {
         throw new RuntimeException('TrelloTracker is not implemented yet.');
     }
+
+    public function listProjects(): array
+    {
+        return [];
+    }
 }

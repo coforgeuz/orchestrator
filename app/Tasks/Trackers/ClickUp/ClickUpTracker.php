@@ -69,4 +69,9 @@ final class ClickUpTracker implements TaskTracker
     {
         throw new RuntimeException('ClickUpTracker is not implemented yet.');
     }
+
+    public function listProjects(): array
+    {
+        return [];
+    }
 }

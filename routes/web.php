@@ -50,6 +50,7 @@ Route::middleware('auth')->prefix('admin')->name('admin.')->group(function (): v
     Route::delete('settings/{setting}', [SettingController::class, 'destroy'])->name('settings.destroy');
     Route::resource('drivers', AiDriverController::class)->except(['show']);
     Route::resource('trackers', TrackerConfigController::class)->except(['show']);
+    Route::get('trackers/{tracker}/projects', [TrackerConfigController::class, 'projects'])->name('trackers.projects');
 
     Route::get('filesystem/browse', [FilesystemController::class, 'browse'])->name('filesystem.browse');
 

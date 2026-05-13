@@ -38,7 +38,7 @@ it('searches and maps Jira issues to TaskItem DTOs', function (): void {
             'issues' => [[
                 'key' => 'TODO-1',
                 'fields' => [
-                    'summary'  => 'Add filter',
+                    'summary' => 'Add filter',
                     'priority' => ['name' => 'Low'],
                     'statuscategorychangedate' => '2026-05-04T10:00:00.000+0000',
                 ],
@@ -111,6 +111,75 @@ it('posts an ADF-wrapped comment body', function (): void {
         && data_get($r->data(), 'body.content.0.content.0.text') === 'Hello reviewer');
 });
 
+it('hyperlinks URLs in comment bodies with ADF link marks', function (): void {
+    Http::fake([
+        'example.atlassian.net/rest/api/3/issue/TODO-1/comment' => Http::response(['ok' => true]),
+    ]);
+
+    makeJiraTracker()->addComment('TODO-1', 'PR opened: https://github.com/acme/api/pull/42');
+
+    Http::assertSent(function (Request $r): bool {
+        $nodes = data_get($r->data(), 'body.content.0.content', []);
+
+        return count($nodes) === 2
+            && $nodes[0]['text'] === 'PR opened: '
+            && $nodes[1]['text'] === 'https://github.com/acme/api/pull/42'
+            && data_get($nodes[1], 'marks.0.type') === 'link'
+            && data_get($nodes[1], 'marks.0.attrs.href') === 'https://github.com/acme/api/pull/42';
+    });
+});
+
+it('splits multi-line comment bodies into separate ADF paragraphs', function (): void {
+    Http::fake([
+        'example.atlassian.net/rest/api/3/issue/TODO-1/comment' => Http::response(['ok' => true]),
+    ]);
+
+    makeJiraTracker()->addComment(
+        'TODO-1',
+        "PRs opened:\n- https://github.com/acme/api/pull/1\n- https://github.com/acme/web/pull/2",
+    );
+
+    Http::assertSent(function (Request $r): bool {
+        $paragraphs = data_get($r->data(), 'body.content', []);
+        if (count($paragraphs) !== 3) {
+            return false;
+        }
+        // Each PR line must contain a node with a link mark on the URL.
+        $linksHaveMarks = data_get($paragraphs[1], 'content.1.marks.0.type') === 'link'
+            && data_get($paragraphs[2], 'content.1.marks.0.type') === 'link';
+
+        return data_get($paragraphs[0], 'content.0.text') === 'PRs opened:'
+            && $linksHaveMarks
+            && data_get($paragraphs[1], 'content.1.attrs.href', null) === null // verifies attrs nest under marks
+            && data_get($paragraphs[1], 'content.1.marks.0.attrs.href') === 'https://github.com/acme/api/pull/1';
+    });
+});
+
+it('keeps trailing punctuation outside the link mark', function (): void {
+    Http::fake([
+        'example.atlassian.net/rest/api/3/issue/TODO-1/comment' => Http::response(['ok' => true]),
+    ]);
+
+    makeJiraTracker()->addComment('TODO-1', 'See https://example.test/x. Thanks.');
+
+    Http::assertSent(function (Request $r): bool {
+        $nodes = data_get($r->data(), 'body.content.0.content', []);
+        // Concatenate text across all nodes that don't have a link mark
+        // so we don't have to depend on whether consecutive
+        // plain-text nodes get merged or stay split.
+        $plainAfterLink = '';
+        foreach (array_slice($nodes, 2) as $n) {
+            if (empty($n['marks'])) {
+                $plainAfterLink .= $n['text'] ?? '';
+            }
+        }
+
+        return $nodes[1]['text'] === 'https://example.test/x'
+            && data_get($nodes[1], 'marks.0.attrs.href') === 'https://example.test/x'
+            && $plainAfterLink === '. Thanks.';
+    });
+});
+
 it('exposes its tracker name', function (): void {
     expect(makeJiraTracker()->name())->toBe('jira');
 });
@@ -127,7 +196,8 @@ it('posts comments under the agent identity when configured', function (): void 
     $tracker->addComment('TODO-1', 'work done', Role::Backend);
 
     Http::assertSent(function (Request $r): bool {
-        $expected = 'Basic ' . base64_encode('backend@example.com:be-token');
+        $expected = 'Basic '.base64_encode('backend@example.com:be-token');
+
         return $r->method() === 'POST'
             && $r->hasHeader('Authorization', $expected);
     });
@@ -141,7 +211,8 @@ it('falls back to the service account when the role has no identity', function (
     makeJiraTracker()->addComment('TODO-1', 'work done', Role::Backend);
 
     Http::assertSent(function (Request $r): bool {
-        $expected = 'Basic ' . base64_encode('me@example.com:t');
+        $expected = 'Basic '.base64_encode('me@example.com:t');
+
         return $r->method() === 'POST'
             && $r->hasHeader('Authorization', $expected);
     });
@@ -159,7 +230,8 @@ it('assigns the issue using the service client when no author is given', functio
     $tracker->assign('TODO-1', Role::Qa);
 
     Http::assertSent(function (Request $r): bool {
-        $serviceAuth = 'Basic ' . base64_encode('me@example.com:t');
+        $serviceAuth = 'Basic '.base64_encode('me@example.com:t');
+
         return $r->method() === 'PUT'
             && $r->hasHeader('Authorization', $serviceAuth)
             && $r->data() === ['accountId' => 'acct-qa'];
@@ -173,13 +245,14 @@ it('routes the assignment through the author credentials when given', function (
 
     $tracker = makeJiraTracker([
         'backend' => ['email' => 'be@example.com', 'token' => 'be-token', 'accountId' => 'acct-be'],
-        'qa'      => ['email' => 'qa@example.com', 'token' => 'qa-token', 'accountId' => 'acct-qa'],
+        'qa' => ['email' => 'qa@example.com', 'token' => 'qa-token', 'accountId' => 'acct-qa'],
     ]);
 
     $tracker->assign('TODO-1', Role::Qa, Role::Backend);
 
     Http::assertSent(function (Request $r): bool {
-        $expected = 'Basic ' . base64_encode('be@example.com:be-token');
+        $expected = 'Basic '.base64_encode('be@example.com:be-token');
+
         return $r->method() === 'PUT'
             && $r->hasHeader('Authorization', $expected)
             && $r->data() === ['accountId' => 'acct-qa'];
@@ -207,4 +280,46 @@ it('falls back to the service accountId when the role has none', function (): vo
         return $r->method() === 'PUT'
             && $r->data() === ['accountId' => 'svc-acct'];
     });
+});
+
+it('listProjects returns key+name pairs and paginates until isLast', function (): void {
+    Http::fake([
+        'example.atlassian.net/rest/api/3/project/search?startAt=0*' => Http::response([
+            'isLast' => false,
+            'values' => [
+                ['key' => 'AAA', 'name' => 'Alpha'],
+                ['key' => 'BBB', 'name' => 'Beta'],
+            ],
+        ]),
+        'example.atlassian.net/rest/api/3/project/search?startAt=2*' => Http::response([
+            'isLast' => true,
+            'values' => [
+                ['key' => 'CCC', 'name' => 'Gamma'],
+            ],
+        ]),
+    ]);
+
+    $projects = makeJiraTracker()->listProjects();
+
+    expect($projects)->toBe([
+        ['key' => 'AAA', 'name' => 'Alpha'],
+        ['key' => 'BBB', 'name' => 'Beta'],
+        ['key' => 'CCC', 'name' => 'Gamma'],
+    ]);
+});
+
+it('listProjects skips rows without a key and falls back to key when name is blank', function (): void {
+    Http::fake([
+        'example.atlassian.net/rest/api/3/project/search*' => Http::response([
+            'isLast' => true,
+            'values' => [
+                ['key' => '', 'name' => 'Skip me'],
+                ['key' => 'KEY', 'name' => ''],
+            ],
+        ]),
+    ]);
+
+    expect(makeJiraTracker()->listProjects())->toBe([
+        ['key' => 'KEY', 'name' => 'KEY'],
+    ]);
 });

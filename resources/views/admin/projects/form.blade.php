@@ -86,14 +86,23 @@
         @csrf
         @if ($project->exists) @method('PUT') @endif
 
-        <div class="row">
+        {{-- Three fields on one line. flex-basis is dropped from the
+             default 240px so the row doesn't wrap at typical card widths;
+             box-sizing is forced on the inputs/select inside this row so
+             their rendered heights match exactly regardless of UA defaults. --}}
+        <style>
+            .row.tracker-basics .field { flex: 1 1 0; min-width: 160px; }
+            .row.tracker-basics .field input,
+            .row.tracker-basics .field select { width: 100%; height: 38px; box-sizing: border-box; }
+        </style>
+        <div class="row tracker-basics">
             <div class="field">
                 <label>Name</label>
                 <input type="text" name="name" value="{{ old('name', $project->name) }}" required>
             </div>
             <div class="field">
                 <label>Tracker config</label>
-                <select name="tracker_config_id" required>
+                <select name="tracker_config_id" id="tracker_config_id" required>
                     <option value="">— choose —</option>
                     @foreach ($trackers as $t)
                         <option value="{{ $t->id }}" @selected(old('tracker_config_id', $project->tracker_config_id) == $t->id)>
@@ -102,11 +111,175 @@
                     @endforeach
                 </select>
             </div>
-            <div class="field">
-                <label>Tracker project key</label>
-                <input type="text" name="tracker_project_key" value="{{ old('tracker_project_key', $project->tracker_project_key) }}" required placeholder="KAN">
+            <div class="field" style="position:relative;">
+                <label style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                    <span>Tracker project key</span>
+                    <a href="#" id="tpk-toggle" style="font-size:11px; font-weight:400; text-decoration:none;">Type manually</a>
+                </label>
+                @php($currentKey = old('tracker_project_key', $project->tracker_project_key))
+                <select name="tracker_project_key" id="tpk-select" required data-current="{{ $currentKey }}">
+                    @if ($currentKey)
+                        <option value="{{ $currentKey }}" selected>{{ $currentKey }}</option>
+                    @else
+                        <option value="">— pick a tracker first —</option>
+                    @endif
+                </select>
+                <input type="text" name="tracker_project_key" id="tpk-input"
+                       value="{{ $currentKey }}" placeholder="KAN" autocomplete="off"
+                       style="display:none;" disabled>
+                <div class="help" id="tpk-help"
+                     style="display:none; position:absolute; left:0; right:0; top:100%; font-size:12px; margin-top:2px;"></div>
             </div>
         </div>
+
+        <script>
+        (function () {
+            const trackerSel = document.getElementById('tracker_config_id');
+            const select     = document.getElementById('tpk-select');
+            const input      = document.getElementById('tpk-input');
+            const toggleLink = document.getElementById('tpk-toggle');
+            const helpEl     = document.getElementById('tpk-help');
+            if (!trackerSel || !select || !input || !toggleLink) return;
+
+            // Laravel route binds tracker by id, so substitute at call time
+            // rather than rendering N URLs.
+            const urlTemplate = @json(route('admin.trackers.projects', ['tracker' => '__ID__']));
+
+            function showError(msg) {
+                if (!msg) {
+                    helpEl.style.display = 'none';
+                    helpEl.textContent = '';
+                    return;
+                }
+                helpEl.style.display = '';
+                helpEl.textContent = msg;
+                helpEl.style.color = '#b91c1c';
+            }
+
+            // Reset the select to a single placeholder option. Keeps the
+            // dropdown empty so the user gets a clean re-render whenever
+            // the tracker changes.
+            function resetSelect(placeholder) {
+                select.innerHTML = '';
+                const opt = document.createElement('option');
+                opt.value = '';
+                opt.textContent = placeholder;
+                select.appendChild(opt);
+            }
+
+            async function loadProjects() {
+                const id = trackerSel.value;
+                const desired = select.dataset.current || '';
+                showError('');
+
+                if (!id) {
+                    resetSelect('— pick a tracker first —');
+                    return;
+                }
+
+                resetSelect('Loading…');
+                select.disabled = true;
+
+                const url = urlTemplate.replace('__ID__', encodeURIComponent(id));
+                try {
+                    const res  = await fetch(url, { headers: { 'Accept': 'application/json' }, credentials: 'same-origin' });
+                    const data = await res.json();
+                    if (!res.ok) {
+                        const status = data.http_status ? ' (HTTP ' + data.http_status + ')' : '';
+                        showError('Couldn’t list projects' + status + ': ' + (data.error || 'unknown error') + '.');
+                        resetSelect('— failed to load —');
+                        if (desired) {
+                            const opt = document.createElement('option');
+                            opt.value = desired;
+                            opt.textContent = desired + ' (current)';
+                            opt.selected = true;
+                            select.appendChild(opt);
+                        }
+                        select.disabled = false;
+                        return;
+                    }
+                    const projects = Array.isArray(data.projects) ? data.projects : [];
+                    if (projects.length === 0) {
+                        showError('No projects returned by this tracker.');
+                        resetSelect('— no projects —');
+                        select.disabled = false;
+                        return;
+                    }
+
+                    resetSelect('— choose —');
+                    let matched = false;
+                    for (const p of projects) {
+                        const opt = document.createElement('option');
+                        opt.value = p.key;
+                        opt.textContent = p.name ? (p.name + ' (' + p.key + ')') : p.key;
+                        if (p.key === desired) {
+                            opt.selected = true;
+                            matched = true;
+                        }
+                        select.appendChild(opt);
+                    }
+                    // Workspace no longer exposes the saved key — keep it
+                    // selectable so the form still submits the prior value.
+                    if (!matched && desired) {
+                        const opt = document.createElement('option');
+                        opt.value = desired;
+                        opt.textContent = desired + ' (current, not in workspace)';
+                        opt.selected = true;
+                        select.appendChild(opt);
+                    }
+                    select.disabled = false;
+                } catch (e) {
+                    showError('Network error: ' + (e && e.message ? e.message : 'unknown') + '.');
+                    resetSelect('— failed to load —');
+                    select.disabled = false;
+                }
+            }
+
+            trackerSel.addEventListener('change', function () {
+                // Saved key probably isn't valid for the new workspace,
+                // so clear "desired" to stop injecting a stale ghost option.
+                select.dataset.current = '';
+                input.value = '';
+                if (manual) {
+                    setManual(false);
+                }
+                loadProjects();
+            });
+
+            // Only one of {select, input} is active at a time. The other
+            // gets `disabled` so it doesn't appear in form submission —
+            // both share name="tracker_project_key" intentionally so the
+            // controller code stays unchanged.
+            let manual = false;
+            function setManual(next) {
+                manual = next;
+                if (manual) {
+                    select.style.display = 'none';
+                    select.disabled = true;
+                    input.style.display = '';
+                    input.disabled = false;
+                    input.required = true;
+                    input.value = input.value || select.value || select.dataset.current || '';
+                    toggleLink.textContent = 'Pick from list';
+                    setTimeout(() => input.focus(), 0);
+                } else {
+                    input.style.display = 'none';
+                    input.disabled = true;
+                    input.required = false;
+                    select.style.display = '';
+                    select.disabled = false;
+                    toggleLink.textContent = 'Type manually';
+                }
+            }
+
+            toggleLink.addEventListener('click', function (e) {
+                e.preventDefault();
+                setManual(!manual);
+            });
+
+            loadProjects();
+        })();
+        </script>
 
         <div class="row">
             <div class="field full">
