@@ -17,6 +17,7 @@ use App\Models\TaskRun;
 use App\Orchestration\DependencyChecker;
 use App\Orchestration\PromptComposer;
 use App\Support\AiTeamLog;
+use App\Support\HttpErrorContext;
 use App\Support\LiveAgentOutput;
 use App\Support\ProjectResolver;
 use App\Support\Settings;
@@ -420,6 +421,7 @@ final class RunAgentTask implements ShouldQueue
                     'issue_key' => $run->issue_key,
                     'role' => $worker->value,
                     'exception' => $e::class,
+                    ...HttpErrorContext::from($e),
                 ]
             );
         }
@@ -460,6 +462,7 @@ final class RunAgentTask implements ShouldQueue
                     'task_run_id' => $task->id,
                     'role' => $role->value,
                     'exception' => $e::class,
+                    ...HttpErrorContext::from($e),
                 ]
             );
         }
@@ -516,6 +519,7 @@ final class RunAgentTask implements ShouldQueue
                     'task_run_id' => $task->id,
                     'role' => $role->value,
                     'exception' => $e::class,
+                    ...HttpErrorContext::from($e),
                 ]
             );
         }

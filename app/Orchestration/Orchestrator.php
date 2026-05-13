@@ -19,6 +19,7 @@ use App\Models\TaskRun;
 use App\Orchestration\Contracts\TaskOrchestrator;
 use App\Orchestration\Jobs\RunAgentTask;
 use App\Support\AiTeamLog;
+use App\Support\HttpErrorContext;
 use App\Support\ProjectResolver;
 use App\Support\Settings;
 use App\Tasks\Contracts\TrackerRegistry;
@@ -577,6 +578,7 @@ final class Orchestrator implements TaskOrchestrator
                 'issue_key' => $task->id,
                 'role' => Role::ProjectManager->value,
                 'exception' => $e::class,
+                ...HttpErrorContext::from($e),
             ]);
         }
 
@@ -645,7 +647,9 @@ final class Orchestrator implements TaskOrchestrator
             $tracker->addComment($task->id, $body, Role::ProjectManager);
         } catch (Throwable $e) {
             AiTeamLog::warning("[ai-team] failed to post PM clarification on {$task->id}: {$e->getMessage()}", [
-                'run_id' => $run->id, 'exception' => $e::class,
+                'run_id' => $run->id,
+                'exception' => $e::class,
+                ...HttpErrorContext::from($e),
             ]);
         }
 
@@ -861,6 +865,7 @@ final class Orchestrator implements TaskOrchestrator
                 'issue_key' => $taskId,
                 'to_status' => $status,
                 'exception' => $e::class,
+                ...HttpErrorContext::from($e),
             ]);
         }
     }
@@ -881,6 +886,7 @@ final class Orchestrator implements TaskOrchestrator
                 'issue_key' => $taskId,
                 'role' => $author->value,
                 'exception' => $e::class,
+                ...HttpErrorContext::from($e),
             ]);
         }
     }
