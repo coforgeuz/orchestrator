@@ -12,58 +12,75 @@
         @endif
     </div>
 
+    @if (! $botConfigured)
+        <div class="row">
+            <div class="field full">
+                <div class="help" style="color:#b45309;">
+                    <strong>TELEGRAM_BOT_TOKEN is not set in .env.</strong>
+                    Set it and reload — without it, outbound notifications and bot commands will fail.
+                </div>
+            </div>
+        </div>
+    @endif
+
     <form method="POST" action="{{ route('admin.notifications.telegram.update') }}">
         @csrf
         @method('PUT')
-
         <div class="row">
             <div class="field">
-                <label><input type="checkbox" name="enabled" value="1" @checked(old('enabled', $enabled))> Master switch (enable Telegram notifications)</label>
+                <label><input type="checkbox" name="enabled" value="1" @checked(old('enabled', $enabled))> Enable Telegram notifications</label>
+                <div class="help">When enabled, all run events (completed, failed, paused) fan out to every joined recipient. Disabling stops sends and webhook ingress.</div>
             </div>
         </div>
-
-        <div class="row">
-            <div class="field full">
-                <label>Bot token</label>
-                <input type="password" name="bot_token" value=""
-                       autocomplete="new-password"
-                       placeholder="{{ $hasBotToken ? 'leave blank to keep existing' : 'paste BotFather token' }}">
-                <div class="help">Stored in <code>ai_settings.telegram_bot_token</code>. Leave blank on save to preserve the current value.</div>
-            </div>
-        </div>
-
-        <div class="row">
-            <div class="field">
-                <label>Bot username</label>
-                <input type="text" value="{{ $botUsername !== '' ? '@'.$botUsername : '(unknown — saving with a valid token will populate)' }}" disabled>
-            </div>
-            <div class="field">
-                <label>Webhook secret</label>
-                <input type="text" value="{{ $hasWebhookSecret ? 'set (hidden)' : 'unset — will be auto-generated on save' }}" disabled>
-            </div>
-        </div>
-
-        <div class="row">
-            <div class="field">
-                <label><input type="checkbox" name="notify_completed" value="1" @checked(old('notify_completed', $notifyCompleted))> Notify on run completed</label>
-            </div>
-            <div class="field">
-                <label><input type="checkbox" name="notify_failed" value="1" @checked(old('notify_failed', $notifyFailed))> Notify on run failed</label>
-            </div>
-            <div class="field">
-                <label><input type="checkbox" name="notify_paused" value="1" @checked(old('notify_paused', $notifyPaused))> Notify on run paused</label>
-            </div>
-        </div>
-
         <div class="submit-row">
-            <button type="submit" class="btn primary">Save settings</button>
+            <button type="submit" class="btn primary">Save</button>
         </div>
     </form>
 </div>
 
+@if ($enabled)
+<div class="card">
+    <div class="card-head">
+        <h2 style="margin:0;">Join command</h2>
+        <form method="POST" action="{{ route('admin.notifications.telegram.rotate-token') }}"
+              onsubmit="return confirm('Revoke the current token and issue a new one?');">
+            @csrf
+            <button type="submit" class="btn sm">Rotate token</button>
+        </form>
+    </div>
+
+    @if ($joinCommand)
+        <p style="margin:0 0 10px;">
+            Share this command — anyone who sends it to <strong>{{ $botUsername ? '@'.$botUsername : 'the bot' }}</strong> will start receiving notifications for every project's runs.
+        </p>
+        <div class="row">
+            <div class="field full">
+                <input type="text" value="{{ $joinCommand }}" readonly onclick="this.select();"
+                       style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:14px;">
+            </div>
+        </div>
+        @if ($deepLink)
+            <div class="row">
+                <div class="field full">
+                    <label>One-click deep link</label>
+                    <a href="{{ $deepLink }}" target="_blank" rel="noopener">{{ $deepLink }}</a>
+                    <div class="help">Opening this link in a Telegram client pre-fills <code>{{ $joinCommand }}</code>.</div>
+                </div>
+            </div>
+        @endif
+        <div class="help" style="margin-top:8px;">
+            Token expires {{ $token->expires_at?->toDateTimeString() ?? 'never' }}. Rotate it to invalidate previous distributions without disabling the integration.
+        </div>
+    @else
+        <p style="color:#6b7280;">No active token. Save the form above with the enable box ticked to mint one.</p>
+    @endif
+</div>
+@endif
+
 <div class="card">
     <div class="card-head">
         <h2 style="margin:0;">Webhook</h2>
+        <span class="help">{{ $hasWebhookSecret ? 'secret: set' : 'secret: unset — enabling notifications will generate one' }}</span>
     </div>
 
     <div class="row">
@@ -72,7 +89,7 @@
                 @csrf
                 <label>Webhook URL</label>
                 <input type="url" name="webhook_url" placeholder="https://your-host/telegram/webhook/<secret>" required>
-                <div class="help">The URL Telegram will POST updates to. The path's <code>&lt;secret&gt;</code> must match the stored webhook secret.</div>
+                <div class="help">The URL Telegram will POST updates to. The path's <code>&lt;secret&gt;</code> must match the stored webhook secret. The same call also publishes <code>/join</code> to the bot's command menu.</div>
                 <div class="submit-row" style="margin-top:10px;">
                     <button type="submit" class="btn primary">Set webhook</button>
                 </div>
@@ -91,67 +108,6 @@
             </form>
         </div>
     </div>
-</div>
-
-<div class="card">
-    <div class="card-head">
-        <h2 style="margin:0;">Auth tokens</h2>
-    </div>
-
-    <table>
-        <thead>
-            <tr>
-                <th>Label</th>
-                <th>Token</th>
-                <th>Expires</th>
-                <th>Deep link</th>
-                <th></th>
-            </tr>
-        </thead>
-        <tbody>
-        @forelse ($tokens as $token)
-            <tr>
-                <td>{{ $token->label ?: '—' }}</td>
-                <td><code>{{ mb_substr($token->token, 0, 8) }}…</code></td>
-                <td>{{ $token->expires_at?->toDateTimeString() ?? 'never' }}</td>
-                <td>
-                    @if ($token->deep_link)
-                        <a href="{{ $token->deep_link }}" target="_blank" rel="noopener">{{ $token->deep_link }}</a>
-                    @else
-                        <span class="tag gray">bot username unknown</span>
-                    @endif
-                </td>
-                <td class="actions">
-                    <form method="POST" action="{{ route('admin.notifications.telegram.tokens.destroy', $token) }}"
-                          style="display:inline;" onsubmit="return confirm('Revoke this token?');">
-                        @csrf @method('DELETE')
-                        <button class="btn sm danger">Revoke</button>
-                    </form>
-                </td>
-            </tr>
-        @empty
-            <tr><td colspan="5" style="color:#6b7280;">No active auth tokens.</td></tr>
-        @endforelse
-        </tbody>
-    </table>
-
-    <form method="POST" action="{{ route('admin.notifications.telegram.tokens.store') }}" style="margin-top:14px;">
-        @csrf
-        <div class="row">
-            <div class="field">
-                <label>Label</label>
-                <input type="text" name="label" maxlength="120" placeholder="e.g. Alice (PM)">
-            </div>
-            <div class="field">
-                <label>TTL (hours)</label>
-                <input type="number" name="ttl_hours" min="1" max="720" value="24">
-            </div>
-            <div class="field">
-                <label>&nbsp;</label>
-                <button type="submit" class="btn primary">Generate token</button>
-            </div>
-        </div>
-    </form>
 </div>
 
 <div class="card">
@@ -191,7 +147,7 @@
                 </td>
             </tr>
         @empty
-            <tr><td colspan="6" style="color:#6b7280;">No recipients registered yet. Hand out an auth-token deep link above.</td></tr>
+            <tr><td colspan="6" style="color:#6b7280;">No recipients yet. Share the /join command above.</td></tr>
         @endforelse
         </tbody>
     </table>

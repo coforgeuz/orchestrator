@@ -26,7 +26,7 @@ final class TelegramNotifier
      */
     public function notifyRunCompleted(Run $run, array $prUrls = []): void
     {
-        if (! $this->gate('telegram_notify_completed')) {
+        if (! $this->enabled()) {
             return;
         }
 
@@ -53,7 +53,7 @@ final class TelegramNotifier
      */
     public function notifyRunFailed(Run $run, ?TaskRun $task = null, ?string $reason = null, array $prUrls = []): void
     {
-        if (! $this->gate('telegram_notify_failed')) {
+        if (! $this->enabled()) {
             return;
         }
 
@@ -110,7 +110,7 @@ final class TelegramNotifier
 
     public function notifyRunPaused(Run $run, string $role, string $question): void
     {
-        if (! $this->gate('telegram_notify_paused')) {
+        if (! $this->enabled()) {
             return;
         }
 
@@ -131,16 +131,13 @@ final class TelegramNotifier
     }
 
     /**
-     * Returns true when the master switch AND the given per-event flag are
-     * both on. Either being off is a no-op (no recipient lookup, no send).
+     * Master switch — when off, every public method is a no-op. There are
+     * no per-event toggles: enabling the integration opts every recipient
+     * into completed, failed, and paused events together.
      */
-    private function gate(string $eventKey): bool
+    private function enabled(): bool
     {
-        if (! Settings::bool('telegram_enabled', false)) {
-            return false;
-        }
-
-        return Settings::bool($eventKey, true);
+        return Settings::bool('telegram_enabled', false);
     }
 
     /**

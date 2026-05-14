@@ -15,10 +15,11 @@ use Throwable;
 
 /**
  * Handles inbound Telegram Bot API webhook updates. The only command we
- * support is `/start <token>` — operators generate a one-shot token via
- * `ai:telegram:token` and hand it to the recipient as a t.me deep link.
- * On a valid token we mark it consumed and upsert a TelegramRecipient
- * keyed by chat_id, so subsequent notifications fan out to them.
+ * support is `/join <token>` — Admin → Notifications shows the active
+ * unconsumed token; recipients send `/join <token>` to the bot to
+ * register. On a valid token we mark it consumed and upsert a
+ * TelegramRecipient keyed by chat_id, so subsequent notifications fan
+ * out to them.
  *
  * The route is unauthenticated by design (Telegram has no Laravel session)
  * but is locked down by:
@@ -60,14 +61,14 @@ final class TelegramWebhookController extends Controller
             return response('', Response::HTTP_OK);
         }
 
-        if (preg_match('/^\/start\s+(\S+)$/', $text, $m) === 1) {
-            $this->handleStart($client, $chatId, $m[1], $chat, $from);
+        if (preg_match('/^\/(?:join|start)\s+(\S+)$/', $text, $m) === 1) {
+            $this->handleJoin($client, $chatId, $m[1], $chat, $from);
 
             return response('', Response::HTTP_OK);
         }
 
         $this->safeSend($client, $chatId,
-            'Hi! Send `/start <token>` with a token issued by an ai-team operator to receive run notifications.',
+            'Hi! Send `/join <token>` with the token shown in Admin → Notifications to receive run notifications.',
         );
 
         return response('', Response::HTTP_OK);
@@ -77,7 +78,7 @@ final class TelegramWebhookController extends Controller
      * @param  array<string, mixed>  $chat
      * @param  array<string, mixed>  $from
      */
-    private function handleStart(TelegramClient $client, int $chatId, string $token, array $chat, array $from): void
+    private function handleJoin(TelegramClient $client, int $chatId, string $token, array $chat, array $from): void
     {
         /** @var TelegramAuthToken|null $row */
         $row = TelegramAuthToken::query()

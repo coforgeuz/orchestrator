@@ -4,14 +4,13 @@ declare(strict_types=1);
 
 namespace App\Telegram;
 
-use App\Support\Settings;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
 
 /**
- * Thin HTTPS wrapper over the Telegram Bot API. Reads the bot token from
- * ai_settings on every call so an operator can rotate it without app
- * restart. Failures bubble up as RuntimeException; the higher-level
+ * Thin HTTPS wrapper over the Telegram Bot API. The bot token is an
+ * app-wide static credential read from `config('services.telegram')`.
+ * Failures bubble up as RuntimeException; the higher-level
  * TelegramNotifier is responsible for swallowing them so the orchestrator
  * is never broken by a Telegram outage.
  */
@@ -47,6 +46,16 @@ final class TelegramClient
     }
 
     /**
+     * Registers the command menu shown to users in Telegram clients.
+     *
+     * @param  list<array{command: string, description: string}>  $commands
+     */
+    public function setMyCommands(array $commands): void
+    {
+        $this->call('setMyCommands', ['commands' => $commands]);
+    }
+
+    /**
      * @return array<string, mixed>
      */
     public function getMe(): array
@@ -60,9 +69,9 @@ final class TelegramClient
      */
     private function call(string $method, array $payload): array
     {
-        $token = trim(Settings::string('telegram_bot_token', ''));
+        $token = trim((string) config('services.telegram.bot_token', ''));
         if ($token === '') {
-            throw new RuntimeException('telegram_bot_token is empty; set it via Admin → Notifications or Admin → Settings.');
+            throw new RuntimeException('Telegram bot token is not configured (services.telegram.bot_token).');
         }
 
         $url = self::BASE_URL.'/bot'.$token.'/'.$method;

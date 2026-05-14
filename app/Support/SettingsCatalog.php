@@ -139,7 +139,8 @@ final class SettingsCatalog
                 'help' => 'supervisord [program:…] entry that runs `php artisan queue:work`.',
             ],
 
-            // Notifications (Telegram)
+            // Notifications (Telegram). When enabled, completed/failed/paused
+            // events all fire — there are no per-event toggles.
             [
                 'key' => 'telegram_enabled',
                 'type' => self::TYPE_BOOL,
@@ -149,52 +150,12 @@ final class SettingsCatalog
                 'help' => 'Master switch. When off, no Telegram messages are sent and inbound webhooks are 200-no-op.',
             ],
             [
-                'key' => 'telegram_bot_token',
-                'type' => self::TYPE_STRING,
-                'default' => '',
-                'group' => 'Notifications',
-                'label' => 'Telegram bot token',
-                'help' => 'BotFather-issued token used for outbound Bot API calls.',
-            ],
-            [
-                'key' => 'telegram_bot_username',
-                'type' => self::TYPE_STRING,
-                'default' => '',
-                'group' => 'Notifications',
-                'label' => 'Telegram bot username',
-                'help' => 'Bot username (without @) used to render https://t.me/<bot>?start=<token> deep links.',
-            ],
-            [
                 'key' => 'telegram_webhook_secret',
                 'type' => self::TYPE_STRING,
                 'default' => '',
                 'group' => 'Notifications',
                 'label' => 'Telegram webhook secret',
-                'help' => 'Random secret echoed back by Telegram in the X-Telegram-Bot-Api-Secret-Token header; the webhook controller verifies it.',
-            ],
-            [
-                'key' => 'telegram_notify_completed',
-                'type' => self::TYPE_BOOL,
-                'default' => true,
-                'group' => 'Notifications',
-                'label' => 'Notify on run completed',
-                'help' => 'Send a Telegram message when a run finishes without any task failures.',
-            ],
-            [
-                'key' => 'telegram_notify_failed',
-                'type' => self::TYPE_BOOL,
-                'default' => true,
-                'group' => 'Notifications',
-                'label' => 'Notify on run failed',
-                'help' => 'Send a Telegram message when a run finalises with at least one failed task, or when a task fails outright.',
-            ],
-            [
-                'key' => 'telegram_notify_paused',
-                'type' => self::TYPE_BOOL,
-                'default' => true,
-                'group' => 'Notifications',
-                'label' => 'Notify on run paused',
-                'help' => 'Send a Telegram message when a run pauses awaiting clarification.',
+                'help' => 'Random secret echoed back by Telegram in the X-Telegram-Bot-Api-Secret-Token header; the webhook controller verifies it. Auto-generated when the integration is enabled from Admin → Notifications.',
             ],
         ];
     }

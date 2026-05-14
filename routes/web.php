@@ -59,8 +59,7 @@ Route::middleware('auth')->prefix('admin')->name('admin.')->group(function (): v
         Route::post('webhook', [NotificationController::class, 'setWebhook'])->name('webhook.set');
         Route::delete('webhook', [NotificationController::class, 'deleteWebhook'])->name('webhook.delete');
         Route::post('test', [NotificationController::class, 'test'])->name('test');
-        Route::post('tokens', [NotificationController::class, 'storeToken'])->name('tokens.store');
-        Route::delete('tokens/{token}', [NotificationController::class, 'destroyToken'])->name('tokens.destroy');
+        Route::post('rotate-token', [NotificationController::class, 'rotateToken'])->name('rotate-token');
         Route::put('recipients/{recipient}', [NotificationController::class, 'updateRecipient'])->name('recipients.update');
         Route::delete('recipients/{recipient}', [NotificationController::class, 'destroyRecipient'])->name('recipients.destroy');
     });

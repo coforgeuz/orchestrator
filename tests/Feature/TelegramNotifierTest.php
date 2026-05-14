@@ -13,10 +13,7 @@ use Illuminate\Support\Facades\Http;
 beforeEach(function (): void {
     Settings::flush();
     Settings::set('telegram_enabled', true);
-    Settings::set('telegram_bot_token', 'fake-token');
-    Settings::set('telegram_notify_completed', true);
-    Settings::set('telegram_notify_failed', true);
-    Settings::set('telegram_notify_paused', true);
+    config()->set('services.telegram.bot_token', 'fake-token');
 
     Http::fake([
         'api.telegram.org/*' => Http::response(['ok' => true, 'result' => []], 200),
@@ -59,33 +56,6 @@ it('is a no-op when the master switch is off', function (): void {
     TelegramRecipient::create(['chat_id' => 1, 'enabled' => true, 'authorized_at' => now()]);
 
     app(TelegramNotifier::class)->notifyRunCompleted(makeRun());
-
-    Http::assertNothingSent();
-});
-
-it('is a no-op when telegram_notify_completed is off', function (): void {
-    Settings::set('telegram_notify_completed', false);
-    TelegramRecipient::create(['chat_id' => 1, 'enabled' => true, 'authorized_at' => now()]);
-
-    app(TelegramNotifier::class)->notifyRunCompleted(makeRun());
-
-    Http::assertNothingSent();
-});
-
-it('is a no-op when telegram_notify_failed is off', function (): void {
-    Settings::set('telegram_notify_failed', false);
-    TelegramRecipient::create(['chat_id' => 1, 'enabled' => true, 'authorized_at' => now()]);
-
-    app(TelegramNotifier::class)->notifyRunFailed(makeRun(), null, 'because');
-
-    Http::assertNothingSent();
-});
-
-it('is a no-op when telegram_notify_paused is off', function (): void {
-    Settings::set('telegram_notify_paused', false);
-    TelegramRecipient::create(['chat_id' => 1, 'enabled' => true, 'authorized_at' => now()]);
-
-    app(TelegramNotifier::class)->notifyRunPaused(makeRun(), 'backend', 'why');
 
     Http::assertNothingSent();
 });
