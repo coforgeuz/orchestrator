@@ -13,6 +13,7 @@ use App\Http\Controllers\Admin\SettingController;
 use App\Http\Controllers\Admin\SystemLogController;
 use App\Http\Controllers\Admin\TrackerConfigController;
 use App\Http\Controllers\Auth\LoginController;
+use App\Http\Controllers\TelegramWebhookController;
 use Illuminate\Support\Facades\Route;
 
 Route::redirect('/', '/admin');
@@ -20,6 +21,12 @@ Route::redirect('/', '/admin');
 Route::get('/login', [LoginController::class, 'show'])->name('login');
 Route::post('/login', [LoginController::class, 'store']);
 Route::post('/logout', [LoginController::class, 'destroy'])->name('logout');
+
+// Public Telegram Bot API webhook. Auth is by the {secret} path segment AND
+// the X-Telegram-Bot-Api-Secret-Token header — both compared against the
+// telegram_webhook_secret setting. CSRF is exempted in bootstrap/app.php.
+Route::post('telegram/webhook/{secret}', TelegramWebhookController::class)
+    ->name('telegram.webhook');
 
 Route::middleware('auth')->prefix('admin')->name('admin.')->group(function (): void {
     Route::get('/', [DashboardController::class, 'index'])->name('dashboard');

@@ -1,0 +1,121 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Models\TelegramAuthToken;
+use App\Models\TelegramRecipient;
+use App\Support\Settings;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Testing\TestResponse;
+
+beforeEach(function (): void {
+    Settings::flush();
+    Settings::set('telegram_enabled', true);
+    Settings::set('telegram_bot_token', 'fake-token');
+    Settings::set('telegram_webhook_secret', 'topsecret');
+    // Fake outbound Telegram API so getMe / sendMessage replies succeed.
+    Http::fake([
+        'api.telegram.org/*' => Http::response(['ok' => true, 'result' => []], 200),
+    ]);
+});
+
+function postUpdate(array $payload, string $pathSecret, ?string $headerSecret = null): TestResponse
+{
+    return test()->withHeaders([
+        'X-Telegram-Bot-Api-Secret-Token' => $headerSecret ?? $pathSecret,
+    ])->postJson('/telegram/webhook/'.$pathSecret, $payload);
+}
+
+it('returns 404 when the path secret does not match', function (): void {
+    postUpdate(
+        ['message' => ['chat' => ['id' => 1], 'text' => '/start abc']],
+        'wrong-secret',
+    )->assertStatus(404);
+});
+
+it('returns 404 when the header secret does not match', function (): void {
+    postUpdate(
+        ['message' => ['chat' => ['id' => 1], 'text' => '/start abc']],
+        'topsecret',
+        headerSecret: 'wrong-header',
+    )->assertStatus(404);
+});
+
+it('returns 200 no-op when the master switch is off', function (): void {
+    Settings::set('telegram_enabled', false);
+
+    postUpdate(
+        ['message' => ['chat' => ['id' => 5], 'text' => '/start anything']],
+        'topsecret',
+    )->assertStatus(200);
+
+    expect(TelegramRecipient::count())->toBe(0);
+});
+
+it('registers a recipient and consumes the token on /start <valid>', function (): void {
+    $token = TelegramAuthToken::create([
+        'token' => 'good-token',
+        'label' => 'tester',
+    ]);
+
+    postUpdate([
+        'message' => [
+            'chat' => ['id' => 99, 'type' => 'private'],
+            'from' => ['username' => 'alice', 'first_name' => 'Alice'],
+            'text' => '/start good-token',
+        ],
+    ], 'topsecret')->assertStatus(200);
+
+    expect(TelegramRecipient::where('chat_id', 99)->exists())->toBeTrue();
+    $recipient = TelegramRecipient::where('chat_id', 99)->first();
+    expect($recipient->enabled)->toBeTrue();
+    expect($recipient->username)->toBe('alice');
+
+    expect($token->fresh()->consumed_at)->not->toBeNull();
+    expect($token->fresh()->consumed_by_chat_id)->toBe(99);
+});
+
+it('rejects reuse of a consumed token', function (): void {
+    TelegramAuthToken::create([
+        'token' => 'one-shot',
+        'consumed_at' => now(),
+        'consumed_by_chat_id' => 11,
+    ]);
+
+    postUpdate([
+        'message' => [
+            'chat' => ['id' => 22, 'type' => 'private'],
+            'from' => ['username' => 'mallory'],
+            'text' => '/start one-shot',
+        ],
+    ], 'topsecret')->assertStatus(200);
+
+    // No new recipient was registered for the reuse attempt.
+    expect(TelegramRecipient::where('chat_id', 22)->exists())->toBeFalse();
+});
+
+it('rejects an expired token', function (): void {
+    TelegramAuthToken::create([
+        'token' => 'expired',
+        'expires_at' => now()->subMinute(),
+    ]);
+
+    postUpdate([
+        'message' => [
+            'chat' => ['id' => 33, 'type' => 'private'],
+            'from' => ['username' => 'bob'],
+            'text' => '/start expired',
+        ],
+    ], 'topsecret')->assertStatus(200);
+
+    expect(TelegramRecipient::where('chat_id', 33)->exists())->toBeFalse();
+});
+
+it('returns 404 when the secret setting itself is empty', function (): void {
+    Settings::set('telegram_webhook_secret', '');
+
+    postUpdate(
+        ['message' => ['chat' => ['id' => 7], 'text' => '/start whatever']],
+        '',
+    )->assertStatus(404);
+});

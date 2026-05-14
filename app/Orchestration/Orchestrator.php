@@ -24,6 +24,7 @@ use App\Support\ProjectResolver;
 use App\Support\Settings;
 use App\Tasks\Contracts\TrackerRegistry;
 use App\Tasks\TaskItem;
+use App\Telegram\TelegramNotifier;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -660,6 +661,17 @@ final class Orchestrator implements TaskOrchestrator
             'author' => 'pm',
             'body' => "Run paused: PM requested clarification.\n\n{$question}",
         ]);
+
+        try {
+            app(TelegramNotifier::class)->notifyRunPaused($run, 'pm', $question);
+        } catch (Throwable $e) {
+            AiTeamLog::warning('[ai-team] telegram notify failed for PM pause', [
+                'action' => 'telegram.notify_paused.exception',
+                'run_id' => $run->id,
+                'exception' => $e::class,
+                'message' => $e->getMessage(),
+            ]);
+        }
 
         return $run->refresh();
     }

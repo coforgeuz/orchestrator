@@ -11,7 +11,9 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
-        //
+        // Telegram's webhook is verified by a path-secret + signed header,
+        // not by a Laravel session, so it cannot present a CSRF token.
+        $middleware->validateCsrfTokens(except: ['telegram/webhook/*']);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         //

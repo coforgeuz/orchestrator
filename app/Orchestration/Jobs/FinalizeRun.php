@@ -14,6 +14,7 @@ use App\Models\TaskRun;
 use App\Support\AiTeamLog;
 use App\Support\Settings;
 use App\Tasks\Contracts\TrackerRegistry;
+use App\Telegram\TelegramNotifier;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -27,8 +28,12 @@ final class FinalizeRun implements ShouldQueue
 
     public function __construct(public readonly int $runId) {}
 
-    public function handle(TrackerRegistry $trackers, GitHubService $git, WorktreeManager $worktrees): void
-    {
+    public function handle(
+        TrackerRegistry $trackers,
+        GitHubService $git,
+        WorktreeManager $worktrees,
+        TelegramNotifier $notifier,
+    ): void {
         /** @var Run|null $run */
         $run = Run::with('tasks')->find($this->runId);
 
@@ -246,6 +251,15 @@ final class FinalizeRun implements ShouldQueue
             'pr_url' => $prUrl,
             'pr_urls' => $prUrls,
         ]);
+
+        $firstFailedTask = $run->tasks
+            ->first(static fn (TaskRun $t): bool => $t->status === TaskRun::STATUS_FAILED);
+
+        if ($firstFailedTask !== null) {
+            $notifier->notifyRunFailed($run, $firstFailedTask, (string) $firstFailedTask->output);
+        } else {
+            $notifier->notifyRunCompleted($run);
+        }
 
         $this->cleanupWorktrees($run, $worktrees, $workingDirs, $prUrls);
     }

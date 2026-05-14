@@ -23,6 +23,7 @@ use App\Support\ProjectResolver;
 use App\Support\Settings;
 use App\Tasks\Contracts\TrackerRegistry;
 use App\Tasks\TaskItem;
+use App\Telegram\TelegramNotifier;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -94,6 +95,8 @@ final class RunAgentTask implements ShouldQueue
                 'task_run_id' => $task->id,
                 'role' => $task->role,
             ]);
+
+            $this->notifyTaskFailure($task, $run, 'Stopped by operator before starting.');
 
             return;
         }
@@ -271,6 +274,8 @@ final class RunAgentTask implements ShouldQueue
                 'exception' => $e::class,
                 'message' => $e->getMessage(),
             ]);
+
+            $this->notifyTaskFailure($task, $task->run, '['.$e::class.'] '.$e->getMessage());
 
             throw $e;
         }
@@ -555,6 +560,18 @@ final class RunAgentTask implements ShouldQueue
             'author' => 'system',
             'body' => "Run paused: {$task->role} requested clarification.\n\n{$question}",
         ]);
+
+        try {
+            app(TelegramNotifier::class)->notifyRunPaused($run, $task->role, $question);
+        } catch (Throwable $e) {
+            AiTeamLog::warning('[ai-team] telegram notify failed for pause', [
+                'action' => 'telegram.notify_paused.exception',
+                'run_id' => $run->id,
+                'task_run_id' => $task->id,
+                'exception' => $e::class,
+                'message' => $e->getMessage(),
+            ]);
+        }
     }
 
     /**
@@ -680,6 +697,12 @@ final class RunAgentTask implements ShouldQueue
                 'available' => $available,
             ]);
 
+            $this->notifyTaskFailure(
+                $task,
+                $run,
+                "Delegation target '{$target->value}' unavailable after {$max} retries.",
+            );
+
             return;
         }
 
@@ -757,6 +780,12 @@ final class RunAgentTask implements ShouldQueue
                 'retries' => $retries,
                 'message' => $parseError->getMessage(),
             ]);
+
+            $this->notifyTaskFailure(
+                $task,
+                $run,
+                'Parse retries exhausted: '.$parseError->getMessage(),
+            );
 
             return;
         }
@@ -898,6 +927,32 @@ final class RunAgentTask implements ShouldQueue
         ]);
     }
 
+    /**
+     * Fan out a single TelegramNotifier::notifyRunFailed for a TaskRun that
+     * has just flipped to STATUS_FAILED. Resolved via the service container
+     * so we don't have to thread the dep through every failure site, and
+     * wrapped in try/catch so a Telegram outage never re-fails a task that
+     * already failed for its own reason.
+     */
+    private function notifyTaskFailure(TaskRun $task, ?Run $run, ?string $reason): void
+    {
+        if ($run === null) {
+            return;
+        }
+
+        try {
+            app(TelegramNotifier::class)->notifyRunFailed($run, $task, $reason);
+        } catch (Throwable $e) {
+            AiTeamLog::warning('[ai-team] telegram notify failed for task failure', [
+                'action' => 'telegram.notify_failed.exception',
+                'run_id' => $run->id,
+                'task_run_id' => $task->id,
+                'exception' => $e::class,
+                'message' => $e->getMessage(),
+            ]);
+        }
+    }
+
     private function failWaitWithReason(TaskRun $task, string $rawOutput, string $reason): void
     {
         $task->update([
@@ -915,6 +970,8 @@ final class RunAgentTask implements ShouldQueue
             'role' => $task->role,
             'reason' => $reason,
         ]);
+
+        $this->notifyTaskFailure($task, $task->run, $reason);
     }
 
     /**
