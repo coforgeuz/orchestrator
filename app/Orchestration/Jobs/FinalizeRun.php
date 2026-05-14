@@ -8,6 +8,7 @@ use App\Agents\Role;
 use App\GitHub\GitHubService;
 use App\GitHub\WorktreeManager;
 use App\Models\AgentMessage;
+use App\Models\ProjectPath;
 use App\Models\Run;
 use App\Models\TaskRun;
 use App\Support\AiTeamLog;
@@ -75,13 +76,19 @@ final class FinalizeRun implements ShouldQueue
                 'reason' => 'no_working_dir',
             ]);
         } else {
+            $projectPaths = $project->paths()->get();
+
             foreach ($workingDirs as $workingDir) {
+                $matchedPath = $this->matchProjectPath($workingDir, $projectPaths);
+                $baseBranch = $matchedPath?->base_branch;
+
                 try {
                     $url = $git->openPullRequest(
                         workingDir: $workingDir,
                         issueKey: $run->issue_key,
                         title: "{$run->issue_key}: ".$this->primaryTitle($run),
                         body: $summary,
+                        baseBranch: $baseBranch !== null && $baseBranch !== '' ? $baseBranch : null,
                     );
                     if ($url !== null) {
                         $prUrls[$workingDir] = $url;
@@ -348,6 +355,47 @@ final class FinalizeRun implements ShouldQueue
                 ]);
             }
         }
+    }
+
+    /**
+     * Find the ProjectPath row whose `path` is the longest prefix of the
+     * given working directory. Worktrees live at
+     * `<canonical>/.team/worktrees/<branch>`, so the canonical project path
+     * is a prefix and longest-match unambiguously picks the owning row
+     * even when one project has nested paths.
+     *
+     * @param  iterable<int, ProjectPath>  $projectPaths
+     */
+    private function matchProjectPath(string $workingDir, iterable $projectPaths): ?ProjectPath
+    {
+        $normalisedWorkingDir = $this->normalisePath($workingDir);
+
+        $best = null;
+        $bestLen = -1;
+
+        foreach ($projectPaths as $candidate) {
+            $candidatePath = $this->normalisePath((string) $candidate->path);
+            if ($candidatePath === '') {
+                continue;
+            }
+            $prefix = rtrim($candidatePath, '/').'/';
+            if ($normalisedWorkingDir === $candidatePath || str_starts_with($normalisedWorkingDir, $prefix)) {
+                $len = strlen($candidatePath);
+                if ($len > $bestLen) {
+                    $best = $candidate;
+                    $bestLen = $len;
+                }
+            }
+        }
+
+        return $best;
+    }
+
+    private function normalisePath(string $path): string
+    {
+        $normalised = str_replace('\\', '/', $path);
+
+        return rtrim($normalised, '/');
     }
 
     private function isWorktreePath(string $path): bool

@@ -25,6 +25,7 @@ final class GitHubService
         string $issueKey,
         string $title,
         string $body,
+        ?string $baseBranch = null,
     ): ?string {
         $status = $this->runner->run(['git', 'status', '--porcelain'], $workingDir);
 
@@ -87,8 +88,14 @@ final class GitHubService
             return trim($existing['stdout']);
         }
 
+        $createCommand = ['gh', 'pr', 'create', '--title', $title, '--body', $body];
+        if ($baseBranch !== null && $baseBranch !== '') {
+            $createCommand[] = '--base';
+            $createCommand[] = $baseBranch;
+        }
+
         $pr = $this->mustRun(
-            ['gh', 'pr', 'create', '--title', $title, '--body', $body],
+            $createCommand,
             $workingDir,
             'gh pr create',
         );
@@ -102,7 +109,7 @@ final class GitHubService
 
         if ($result['exitCode'] !== 0) {
             throw new RuntimeException(sprintf(
-                "Failed to %s: exit=%d stderr=%s",
+                'Failed to %s: exit=%d stderr=%s',
                 $description,
                 $result['exitCode'],
                 $result['stderr'],

@@ -14,6 +14,7 @@ class ProjectPath extends Model
         'project_id',
         'path',
         'label',
+        'base_branch',
         'is_default',
     ];
 
