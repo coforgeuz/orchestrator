@@ -56,12 +56,6 @@ Route::middleware('auth')->prefix('admin')->name('admin.')->group(function (): v
     Route::prefix('notifications/telegram')->name('notifications.telegram.')->group(function (): void {
         Route::get('/', [NotificationController::class, 'index'])->name('index');
         Route::put('/', [NotificationController::class, 'update'])->name('update');
-        Route::post('webhook', [NotificationController::class, 'setWebhook'])->name('webhook.set');
-        Route::delete('webhook', [NotificationController::class, 'deleteWebhook'])->name('webhook.delete');
-        Route::post('test', [NotificationController::class, 'test'])->name('test');
-        Route::post('rotate-token', [NotificationController::class, 'rotateToken'])->name('rotate-token');
-        Route::put('recipients/{recipient}', [NotificationController::class, 'updateRecipient'])->name('recipients.update');
-        Route::delete('recipients/{recipient}', [NotificationController::class, 'destroyRecipient'])->name('recipients.destroy');
     });
 
     Route::get('settings', [SettingController::class, 'index'])->name('settings.index');
