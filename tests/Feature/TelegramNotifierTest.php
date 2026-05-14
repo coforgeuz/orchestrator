@@ -120,6 +120,42 @@ it('includes PR URLs in failed notifications when partial PRs were opened', func
     });
 });
 
+it('includes title, description, and duration in notifications', function (): void {
+    TelegramRecipient::create(['chat_id' => 1, 'enabled' => true, 'authorized_at' => now()]);
+
+    $tracker = TrackerConfig::create(['name' => 'tracker-x', 'type' => 'jira', 'enabled' => true]);
+    $project = Project::create([
+        'name' => 'proj-x',
+        'tracker_config_id' => $tracker->id,
+        'tracker_project_key' => 'KAN',
+        'enabled' => true,
+    ]);
+    $run = Run::create([
+        'issue_key' => 'KAN-99',
+        'project_id' => $project->id,
+        'status' => Run::STATUS_COMPLETED,
+        'issue_payload' => [
+            'title' => 'Wire up the login form',
+            'description' => 'Add validation and a submit handler.',
+        ],
+    ]);
+    // Force a measurable run window.
+    $run->created_at = now()->subMinutes(3)->subSeconds(15);
+    $run->updated_at = now();
+    $run->save();
+
+    app(TelegramNotifier::class)->notifyRunCompleted($run);
+
+    Http::assertSent(function ($r): bool {
+        $text = (string) ($r['text'] ?? '');
+
+        return str_contains($text, '<b>Title:</b> Wire up the login form')
+            && str_contains($text, '<b>Description:</b>')
+            && str_contains($text, 'Add validation and a submit handler.')
+            && preg_match('/<b>Duration:<\/b> 3m \d+s/', $text) === 1;
+    });
+});
+
 it('swallows transport errors and logs them without throwing', function (): void {
     Http::fake([
         'api.telegram.org/*' => Http::response(['ok' => false, 'description' => 'boom'], 500),

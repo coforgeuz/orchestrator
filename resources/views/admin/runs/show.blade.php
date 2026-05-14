@@ -77,6 +77,11 @@
                 </tr>
                 <tr><th>Created</th><td>{{ $run->created_at?->toDateTimeString() }} <span class="muted">(<span data-ts="{{ $run->created_at?->toIso8601String() }}">{{ $run->created_at?->diffForHumans() }}</span>)</span></td></tr>
                 <tr><th>Updated</th><td><span id="run-updated-rel" data-ts="{{ $run->updated_at?->toIso8601String() }}" data-empty="—">{{ $run->updated_at?->diffForHumans() ?? '—' }}</span></td></tr>
+                @php
+                    $isTerminal = in_array($run->status, [\App\Models\Run::STATUS_COMPLETED, \App\Models\Run::STATUS_FAILED, \App\Models\Run::STATUS_STOPPED], true);
+                    $durationEnd = $isTerminal ? $run->updated_at : null;
+                @endphp
+                <tr><th>Duration</th><td>{{ \App\Support\Duration::humanize($run->created_at, $durationEnd) }}@unless ($isTerminal) <span class="muted">(running)</span>@endunless</td></tr>
                 @if ($run->summary)
                     <tr><th>Summary</th><td><pre style="margin:0; white-space:pre-wrap;">{{ $run->summary }}</pre></td></tr>
                 @endif

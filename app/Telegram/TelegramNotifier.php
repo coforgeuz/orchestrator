@@ -8,6 +8,7 @@ use App\Models\Run;
 use App\Models\TaskRun;
 use App\Models\TelegramRecipient;
 use App\Support\AiTeamLog;
+use App\Support\Duration;
 use App\Support\Settings;
 use Throwable;
 
@@ -112,11 +113,32 @@ final class TelegramNotifier
     {
         $project = $run->project?->name ?? 'unknown project';
 
-        return [
+        $lines = [
             '<b>Issue:</b> '.e($run->issue_key),
             '<b>Project:</b> '.e($project),
             '<b>Run id:</b> '.e((string) $run->id),
         ];
+
+        $payload = is_array($run->issue_payload) ? $run->issue_payload : [];
+        $title = trim((string) ($payload['title'] ?? ''));
+        if ($title !== '') {
+            $lines[] = '<b>Title:</b> '.e($title);
+        }
+
+        $description = trim((string) ($payload['description'] ?? ''));
+        if ($description !== '') {
+            $lines[] = '<b>Description:</b> '.e(mb_substr($description, 0, 400));
+        }
+
+        $end = in_array($run->status, [
+            Run::STATUS_COMPLETED,
+            Run::STATUS_FAILED,
+            Run::STATUS_STOPPED,
+        ], true) ? $run->updated_at : null;
+
+        $lines[] = '<b>Duration:</b> '.e(Duration::humanize($run->created_at, $end));
+
+        return $lines;
     }
 
     /**
