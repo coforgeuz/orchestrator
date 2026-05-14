@@ -32,12 +32,10 @@ final class TelegramWebhookController extends Controller
             return response('', Response::HTTP_NOT_FOUND);
         }
 
-        // Master switch off: acknowledge so Telegram doesn't retry forever,
-        // but do nothing.
-        if (! Settings::bool('telegram_enabled', false)) {
-            return response('', Response::HTTP_OK);
-        }
-
+        // No telegram_enabled gate here — /join must always be processable
+        // so operators can pre-register recipients before flipping the
+        // master switch. TelegramNotifier is the only place that respects
+        // telegram_enabled for outbound notification fan-out.
         $handler->handle((array) $request->json()->all());
 
         return response('', Response::HTTP_OK);

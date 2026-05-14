@@ -41,15 +41,19 @@ it('returns 404 when the header secret does not match', function (): void {
     )->assertStatus(404);
 });
 
-it('returns 200 no-op when the master switch is off', function (): void {
+it('processes /join even when the master switch is off so recipients can pre-register', function (): void {
     Settings::set('telegram_enabled', false);
+    TelegramAuthToken::create(['token' => 'pre-auth-token', 'label' => 'early']);
 
-    postUpdate(
-        ['message' => ['chat' => ['id' => 5], 'text' => '/join anything']],
-        'topsecret',
-    )->assertStatus(200);
+    postUpdate([
+        'message' => [
+            'chat' => ['id' => 5, 'type' => 'private'],
+            'from' => ['username' => 'early', 'first_name' => 'Early'],
+            'text' => '/join pre-auth-token',
+        ],
+    ], 'topsecret')->assertStatus(200);
 
-    expect(TelegramRecipient::count())->toBe(0);
+    expect(TelegramRecipient::where('chat_id', 5)->exists())->toBeTrue();
 });
 
 it('registers a recipient and consumes the token on /join <valid>', function (): void {

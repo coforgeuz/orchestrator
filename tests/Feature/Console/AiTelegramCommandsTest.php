@@ -52,8 +52,8 @@ it('ai:telegram:install fails when the bot token is missing', function (): void 
     $this->artisan('ai:telegram:install')->assertFailed();
 });
 
-it('ai:telegram:poll --once processes /join and registers a recipient', function (): void {
-    Settings::set('telegram_enabled', true);
+it('ai:telegram:poll --once processes /join and registers a recipient regardless of master switch', function (): void {
+    Settings::set('telegram_enabled', false);
 
     TelegramAuthToken::create([
         'token' => 'good-token',
@@ -76,7 +76,7 @@ it('ai:telegram:poll --once processes /join and registers a recipient', function
         '*/sendMessage*' => Http::response(['ok' => true, 'result' => []], 200),
     ]);
 
-    $this->artisan('ai:telegram:poll', ['--once' => true, '--timeout' => 0])
+    $this->artisan('ai:telegram:poll', ['--once' => true])
         ->assertSuccessful();
 
     expect(TelegramRecipient::where('chat_id', 1234)->exists())->toBeTrue();
