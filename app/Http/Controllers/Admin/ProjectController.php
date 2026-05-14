@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Admin;
 
 use App\Agents\Role;
+use App\GitHub\DefaultBranchResolver;
 use App\Http\Controllers\Controller;
 use App\Models\Agent;
 use App\Models\AgentTrackerIdentity;
@@ -25,6 +26,8 @@ use Illuminate\View\View;
 
 final class ProjectController extends Controller
 {
+    public function __construct(private readonly DefaultBranchResolver $defaultBranches) {}
+
     public function index(): View
     {
         return view('admin.projects.index', [
@@ -449,6 +452,7 @@ final class ProjectController extends Controller
             'defaultSkillMap' => DefaultSkills::all(),
             'availableTrackers' => TrackerConfig::orderBy('name')->get(),
             'workingRoles' => [],
+            'pathDefaultBranches' => [],
         ];
 
         if (! $project->exists) {
@@ -456,6 +460,12 @@ final class ProjectController extends Controller
         }
 
         $project->load(['trackerConfig', 'paths']);
+
+        $pathDefaultBranches = [];
+        foreach ($project->paths as $p) {
+            $pathDefaultBranches[$p->id] = $this->defaultBranches->resolve((string) $p->path);
+        }
+        $context['pathDefaultBranches'] = $pathDefaultBranches;
 
         $attachedAgentIds = DB::table('agent_project_path')
             ->where('project_id', $project->id)

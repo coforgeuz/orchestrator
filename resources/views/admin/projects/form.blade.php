@@ -360,7 +360,7 @@
                         </div>
                     </td>
                     <td><input type="text" name="paths[{{ $p->id }}][label]" value="{{ $p->label }}" placeholder="optional"></td>
-                    <td><input type="text" name="paths[{{ $p->id }}][base_branch]" value="{{ $p->base_branch }}" placeholder="repo default"></td>
+                    <td><input type="text" name="paths[{{ $p->id }}][base_branch]" value="{{ $p->base_branch }}" placeholder="{{ $pathDefaultBranches[$p->id] ?? 'repo default' }}"></td>
                     <td class="col-default">
                         <input type="radio" name="default_key" value="{{ $p->id }}" @checked($p->is_default)>
                     </td>
