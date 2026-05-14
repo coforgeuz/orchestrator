@@ -79,6 +79,33 @@ it('registers a recipient and consumes the token on /start <valid>', function ()
     expect($token->fresh()->consumed_by_chat_id)->toBe(99);
 });
 
+it('stays silent when a registered recipient re-fires /start with a consumed token', function (): void {
+    TelegramAuthToken::create([
+        'token' => 'already-used',
+        'consumed_at' => now(),
+        'consumed_by_chat_id' => 77,
+    ]);
+    TelegramRecipient::create([
+        'chat_id' => 77,
+        'enabled' => true,
+        'authorized_at' => now(),
+    ]);
+
+    Http::fake();
+
+    postUpdate([
+        'message' => [
+            'chat' => ['id' => 77, 'type' => 'private'],
+            'from' => ['username' => 'returning'],
+            'text' => '/start already-used',
+        ],
+    ], 'topsecret')->assertStatus(200);
+
+    // No reply at all — the "invalid token" message would have been a
+    // sendMessage POST.
+    Http::assertNothingSent();
+});
+
 it('rejects reuse of a consumed token', function (): void {
     TelegramAuthToken::create([
         'token' => 'one-shot',

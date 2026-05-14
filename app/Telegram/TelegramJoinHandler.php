@@ -63,6 +63,16 @@ final class TelegramJoinHandler
             ->first();
 
         if ($row === null) {
+            // Idempotency: if this chat is already a registered recipient
+            // we're almost certainly looking at a re-fire of the same
+            // /start <token> (duplicate poll instance, double-click of
+            // the deep link, etc.). Stay silent — the "invalid token"
+            // reply would arrive right after the success reply and
+            // confuse the user.
+            if (TelegramRecipient::query()->where('chat_id', $chatId)->exists()) {
+                return false;
+            }
+
             $this->safeSend(
                 $chatId,
                 '⚠️ Invalid or expired token. Ask an operator for a fresh invite link.',
