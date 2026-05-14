@@ -21,26 +21,37 @@ final class TelegramNotifier
 {
     public function __construct(private readonly TelegramClient $client) {}
 
-    public function notifyRunCompleted(Run $run): void
+    /**
+     * @param  array<string, string>  $prUrls  working-dir => PR URL (FinalizeRun shape)
+     */
+    public function notifyRunCompleted(Run $run, array $prUrls = []): void
     {
         if (! $this->gate('telegram_notify_completed')) {
             return;
         }
 
         $project = $run->project?->name ?? 'unknown project';
-        $text = "ai-team: run COMPLETED\n"
-            ."Issue: {$run->issue_key}\n"
-            ."Project: {$project}\n"
-            ."Run id: {$run->id}";
+        $lines = [
+            'ai-team: run COMPLETED',
+            "Issue: {$run->issue_key}",
+            "Project: {$project}",
+            "Run id: {$run->id}",
+        ];
+        foreach ($this->formatPrLines($prUrls) as $line) {
+            $lines[] = $line;
+        }
 
-        $this->fanOut($text, [
+        $this->fanOut(implode("\n", $lines), [
             'action' => 'telegram.notify_completed',
             'run_id' => $run->id,
             'issue_key' => $run->issue_key,
         ]);
     }
 
-    public function notifyRunFailed(Run $run, ?TaskRun $task = null, ?string $reason = null): void
+    /**
+     * @param  array<string, string>  $prUrls  working-dir => PR URL (FinalizeRun shape)
+     */
+    public function notifyRunFailed(Run $run, ?TaskRun $task = null, ?string $reason = null, array $prUrls = []): void
     {
         if (! $this->gate('telegram_notify_failed')) {
             return;
@@ -59,6 +70,9 @@ final class TelegramNotifier
         if ($reason !== null && $reason !== '') {
             $lines[] = 'Reason: '.mb_substr($reason, 0, 800);
         }
+        foreach ($this->formatPrLines($prUrls) as $line) {
+            $lines[] = $line;
+        }
 
         $this->fanOut(implode("\n", $lines), [
             'action' => 'telegram.notify_failed',
@@ -66,6 +80,32 @@ final class TelegramNotifier
             'issue_key' => $run->issue_key,
             'task_run_id' => $task?->id,
         ]);
+    }
+
+    /**
+     * Renders the PR section for completed/failed messages. Empty array
+     * yields no lines so the existing message shape stays intact for
+     * PM-only runs or runs that produced nothing on disk.
+     *
+     * @param  array<string, string>  $prUrls
+     * @return list<string>
+     */
+    private function formatPrLines(array $prUrls): array
+    {
+        $urls = array_values(array_filter(array_map('strval', $prUrls), static fn (string $u): bool => $u !== ''));
+        if ($urls === []) {
+            return [];
+        }
+        if (count($urls) === 1) {
+            return ['', 'PR: '.$urls[0]];
+        }
+
+        $lines = ['', 'PRs:'];
+        foreach ($urls as $url) {
+            $lines[] = '- '.$url;
+        }
+
+        return $lines;
     }
 
     public function notifyRunPaused(Run $run, string $role, string $question): void

@@ -256,9 +256,9 @@ final class FinalizeRun implements ShouldQueue
             ->first(static fn (TaskRun $t): bool => $t->status === TaskRun::STATUS_FAILED);
 
         if ($firstFailedTask !== null) {
-            $notifier->notifyRunFailed($run, $firstFailedTask, (string) $firstFailedTask->output);
+            $notifier->notifyRunFailed($run, $firstFailedTask, (string) $firstFailedTask->output, $prUrls);
         } else {
-            $notifier->notifyRunCompleted($run);
+            $notifier->notifyRunCompleted($run, $prUrls);
         }
 
         $this->cleanupWorktrees($run, $worktrees, $workingDirs, $prUrls);

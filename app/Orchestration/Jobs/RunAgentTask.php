@@ -941,7 +941,8 @@ final class RunAgentTask implements ShouldQueue
         }
 
         try {
-            app(TelegramNotifier::class)->notifyRunFailed($run, $task, $reason);
+            $prUrls = is_array($run->pr_urls) ? $run->pr_urls : [];
+            app(TelegramNotifier::class)->notifyRunFailed($run, $task, $reason, $prUrls);
         } catch (Throwable $e) {
             AiTeamLog::warning('[ai-team] telegram notify failed for task failure', [
                 'action' => 'telegram.notify_failed.exception',
