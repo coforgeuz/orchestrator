@@ -78,6 +78,7 @@ final class ProjectController extends Controller
         $data = $request->validate([
             'path' => ['required', 'string', $this->writableDirectoryRule()],
             'label' => ['nullable', 'string', 'max:255'],
+            'base_branch' => ['nullable', 'string', 'max:255'],
             'is_default' => ['nullable', 'boolean'],
         ]);
 
@@ -89,6 +90,7 @@ final class ProjectController extends Controller
             'project_id' => $project->id,
             'path' => $data['path'],
             'label' => $data['label'] ?? null,
+            'base_branch' => $this->normaliseBaseBranch($data['base_branch'] ?? null),
             'is_default' => (bool) ($data['is_default'] ?? false),
         ]);
 
@@ -102,6 +104,7 @@ final class ProjectController extends Controller
         $data = $request->validate([
             'path' => ['required', 'string'],
             'label' => ['nullable', 'string', 'max:255'],
+            'base_branch' => ['nullable', 'string', 'max:255'],
             'is_default' => ['nullable', 'boolean'],
         ]);
 
@@ -114,6 +117,7 @@ final class ProjectController extends Controller
         $path->update([
             'path' => $data['path'],
             'label' => $data['label'] ?? null,
+            'base_branch' => $this->normaliseBaseBranch($data['base_branch'] ?? null),
             'is_default' => $makeDefault,
         ]);
 
@@ -139,9 +143,11 @@ final class ProjectController extends Controller
             'paths' => ['nullable', 'array'],
             'paths.*.path' => ['required', 'string', $this->writableDirectoryRule()],
             'paths.*.label' => ['nullable', 'string', 'max:255'],
+            'paths.*.base_branch' => ['nullable', 'string', 'max:255'],
             'new_paths' => ['nullable', 'array'],
             'new_paths.*.path' => ['required', 'string', $this->writableDirectoryRule()],
             'new_paths.*.label' => ['nullable', 'string', 'max:255'],
+            'new_paths.*.base_branch' => ['nullable', 'string', 'max:255'],
             'default_key' => ['nullable', 'string'],
         ]);
 
@@ -166,6 +172,7 @@ final class ProjectController extends Controller
                 $owned[$id]->update([
                     'path' => $row['path'],
                     'label' => $row['label'] ?? null,
+                    'base_branch' => $this->normaliseBaseBranch($row['base_branch'] ?? null),
                 ]);
                 $updated++;
                 if ($defaultKey === (string) $id) {
@@ -178,6 +185,7 @@ final class ProjectController extends Controller
                     'project_id' => $project->id,
                     'path' => $row['path'],
                     'label' => $row['label'] ?? null,
+                    'base_branch' => $this->normaliseBaseBranch($row['base_branch'] ?? null),
                     'is_default' => false,
                 ]);
                 $created++;
@@ -586,6 +594,13 @@ final class ProjectController extends Controller
                 $fail('Path must be an existing, writable directory.');
             }
         };
+    }
+
+    private function normaliseBaseBranch(?string $value): ?string
+    {
+        $trimmed = trim((string) $value);
+
+        return $trimmed === '' ? null : $trimmed;
     }
 
     private function ensurePathsBelongToProject(Project $project, array $pathIds): void

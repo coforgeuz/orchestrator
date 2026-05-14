@@ -345,6 +345,7 @@
                 <tr>
                     <th class="col-path">Path</th>
                     <th class="col-label">Label</th>
+                    <th class="col-label">PR base branch</th>
                     <th class="col-default">Default</th>
                     <th class="col-actions"></th>
                 </tr>
@@ -359,6 +360,7 @@
                         </div>
                     </td>
                     <td><input type="text" name="paths[{{ $p->id }}][label]" value="{{ $p->label }}" placeholder="optional"></td>
+                    <td><input type="text" name="paths[{{ $p->id }}][base_branch]" value="{{ $p->base_branch }}" placeholder="repo default"></td>
                     <td class="col-default">
                         <input type="radio" name="default_key" value="{{ $p->id }}" @checked($p->is_default)>
                     </td>
@@ -387,6 +389,7 @@
                 </div>
             </td>
             <td><input type="text" name="new_paths[__IDX__][label]" placeholder="optional"></td>
+            <td><input type="text" name="new_paths[__IDX__][base_branch]" placeholder="repo default"></td>
             <td class="col-default">
                 <input type="radio" name="default_key" value="new:__IDX__">
             </td>
