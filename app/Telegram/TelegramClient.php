@@ -68,15 +68,24 @@ final class TelegramClient
      * `offset`. `timeout` is the server-side wait (seconds) so the call
      * blocks until updates arrive or the timeout elapses.
      *
+     * The HTTP client timeout is set to `timeout + 10` so the local cURL
+     * read doesn't expire at the exact moment Telegram is about to flush
+     * the response (which manifests as `cURL error 28: Operation timed
+     * out after 30001 milliseconds`).
+     *
      * @return list<array<string, mixed>>
      */
     public function getUpdates(int $offset, int $timeout = 30): array
     {
-        $result = $this->call('getUpdates', [
-            'offset' => $offset,
-            'timeout' => $timeout,
-            'allowed_updates' => ['message'],
-        ]);
+        $result = $this->call(
+            method: 'getUpdates',
+            payload: [
+                'offset' => $offset,
+                'timeout' => $timeout,
+                'allowed_updates' => ['message'],
+            ],
+            httpTimeoutSeconds: $timeout + 10,
+        );
 
         // Telegram returns `result` as a list, but call() is typed for an
         // associative array. Use array_values() to normalise.
@@ -87,7 +96,7 @@ final class TelegramClient
      * @param  array<string, mixed>  $payload
      * @return array<string, mixed>
      */
-    private function call(string $method, array $payload): array
+    private function call(string $method, array $payload, ?int $httpTimeoutSeconds = null): array
     {
         $token = trim((string) config('services.telegram.bot_token', ''));
         if ($token === '') {
@@ -96,9 +105,11 @@ final class TelegramClient
 
         $url = self::BASE_URL.'/bot'.$token.'/'.$method;
 
-        $response = Http::asJson()
-            ->acceptJson()
-            ->post($url, $payload);
+        $request = Http::asJson()->acceptJson();
+        if ($httpTimeoutSeconds !== null) {
+            $request = $request->timeout($httpTimeoutSeconds);
+        }
+        $response = $request->post($url, $payload);
 
         $body = (array) $response->json();
 
