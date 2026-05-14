@@ -139,24 +139,12 @@ final class SettingsCatalog
                 'help' => 'supervisord [program:…] entry that runs `php artisan queue:work`.',
             ],
 
-            // Notifications (Telegram). When enabled, completed/failed/paused
-            // events all fire — there are no per-event toggles.
-            [
-                'key' => 'telegram_enabled',
-                'type' => self::TYPE_BOOL,
-                'default' => false,
-                'group' => 'Notifications',
-                'label' => 'Telegram notifications enabled',
-                'help' => 'Master switch. When off, no Telegram messages are sent and inbound webhooks are 200-no-op.',
-            ],
-            [
-                'key' => 'telegram_webhook_secret',
-                'type' => self::TYPE_STRING,
-                'default' => '',
-                'group' => 'Notifications',
-                'label' => 'Telegram webhook secret',
-                'help' => 'Random secret echoed back by Telegram in the X-Telegram-Bot-Api-Secret-Token header; the webhook controller verifies it. Auto-generated when the integration is enabled from Admin → Notifications.',
-            ],
+            // Telegram notifications live in Admin → Notifications. The
+            // master switch (`telegram_enabled`), the webhook secret
+            // (`telegram_webhook_secret`), and the cached bot username
+            // (`telegram_bot_username`) are all internal state managed by
+            // that page / the ai:telegram:* commands — deliberately not
+            // exposed in the generic Settings admin UI.
         ];
     }
 
