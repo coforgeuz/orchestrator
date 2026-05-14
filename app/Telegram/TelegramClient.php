@@ -64,6 +64,26 @@ final class TelegramClient
     }
 
     /**
+     * Long-polling fetch. Returns the raw list of `update` objects since
+     * `offset`. `timeout` is the server-side wait (seconds) so the call
+     * blocks until updates arrive or the timeout elapses.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function getUpdates(int $offset, int $timeout = 30): array
+    {
+        $result = $this->call('getUpdates', [
+            'offset' => $offset,
+            'timeout' => $timeout,
+            'allowed_updates' => ['message'],
+        ]);
+
+        // Telegram returns `result` as a list, but call() is typed for an
+        // associative array. Use array_values() to normalise.
+        return array_values(array_filter($result, 'is_array'));
+    }
+
+    /**
      * @param  array<string, mixed>  $payload
      * @return array<string, mixed>
      */

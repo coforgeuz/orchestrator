@@ -16,10 +16,16 @@ use Throwable;
 
 /**
  * Admin surface for outbound notifications. The bot token is a static
- * app credential (config/services.telegram.bot_token) — this screen is
- * just a master enable/disable. Enabling provisions the webhook + bot
- * command menu and mints a join token; the resulting one-click deep
- * link is flashed back to the operator once, then disappears on reload.
+ * app credential (config/services.telegram.bot_token) and webhook
+ * registration is a one-shot infrastructure task handled by
+ * `ai:telegram:install` (production) or `ai:telegram:poll` (dev).
+ *
+ * This page only owns the runtime master switch and surfacing the
+ * join-link deep URL operators hand out. The deep link is rendered
+ * hidden when the integration is currently disabled; ticking the
+ * enable checkbox reveals it client-side so the operator can copy it
+ * before clicking Save. Once enabled is persisted, the link block is
+ * not re-rendered at all.
  */
 final class NotificationController extends Controller
 {
@@ -27,9 +33,14 @@ final class NotificationController extends Controller
 
     public function index(): View
     {
+        $enabled = Settings::bool('telegram_enabled', false);
+
+        $deepLink = $enabled ? null : $this->renderDeepLink();
+
         return view('admin.notifications.telegram.index', [
-            'enabled' => Settings::bool('telegram_enabled', false),
+            'enabled' => $enabled,
             'botConfigured' => $this->botConfigured(),
+            'deepLink' => $deepLink,
         ]);
     }
 
@@ -42,80 +53,34 @@ final class NotificationController extends Controller
         $enabled = (bool) ($data['enabled'] ?? false);
         Settings::set('telegram_enabled', $enabled);
 
-        if (! $enabled) {
-            $errors = [];
-            if ($this->botConfigured()) {
-                try {
-                    $this->client->deleteWebhook();
-                } catch (Throwable $e) {
-                    $errors[] = 'deleteWebhook failed: '.$e->getMessage();
-                }
-            }
+        return redirect()
+            ->route('admin.notifications.telegram.index')
+            ->with('status', $enabled
+                ? 'Telegram notifications enabled.'
+                : 'Telegram notifications disabled.');
+    }
 
-            $redirect = redirect()
-                ->route('admin.notifications.telegram.index')
-                ->with('status', 'Telegram notifications disabled.');
-
-            if ($errors !== []) {
-                $redirect = $redirect->with('error', implode(' ', $errors));
-            }
-
-            return $redirect;
-        }
-
+    /**
+     * Resolves the join-link deep URL, minting a token on demand so the
+     * preview is always renderable. Returns null when we cannot build a
+     * link (bot token missing → can't resolve username).
+     */
+    private function renderDeepLink(): ?string
+    {
         if (! $this->botConfigured()) {
-            return redirect()
-                ->route('admin.notifications.telegram.index')
-                ->with('error', 'TELEGRAM_BOT_TOKEN is not set in .env — set it before enabling notifications.');
+            return null;
         }
 
-        if (trim(Settings::string('telegram_webhook_secret', '')) === '') {
-            Settings::set('telegram_webhook_secret', Str::random(40));
+        $username = $this->botUsername();
+        if ($username === '') {
+            return null;
         }
 
         $token = $this->ensureToken();
 
-        $errors = [];
-
-        try {
-            $this->client->setWebhook(
-                url: url('/telegram/webhook/'.Settings::string('telegram_webhook_secret', '')),
-                secret: Settings::string('telegram_webhook_secret', ''),
-            );
-        } catch (Throwable $e) {
-            $errors[] = 'setWebhook failed: '.$e->getMessage();
-        }
-
-        try {
-            $this->client->setMyCommands([
-                ['command' => 'join', 'description' => 'Join ai-team notifications using a join token.'],
-            ]);
-        } catch (Throwable $e) {
-            $errors[] = 'setMyCommands failed: '.$e->getMessage();
-        }
-
-        $username = $this->botUsername();
-        $deepLink = $username !== ''
-            ? 'https://t.me/'.$username.'?start='.$token->token
-            : null;
-
-        $redirect = redirect()
-            ->route('admin.notifications.telegram.index')
-            ->with('status', 'Telegram notifications enabled.')
-            ->with('deep_link', $deepLink);
-
-        if ($errors !== []) {
-            $redirect = $redirect->with('error', implode(' ', $errors));
-        }
-
-        return $redirect;
+        return 'https://t.me/'.$username.'?start='.$token->token;
     }
 
-    /**
-     * Reuses the active unconsumed token when one exists so repeated
-     * enables don't pile up forever-valid links; otherwise mints a fresh
-     * 30-day token.
-     */
     private function ensureToken(): TelegramAuthToken
     {
         $existing = TelegramAuthToken::query()
@@ -140,20 +105,11 @@ final class NotificationController extends Controller
         return trim((string) config('services.telegram.bot_token', '')) !== '';
     }
 
-    /**
-     * Bot username resolved lazily via getMe so the deep link renders the
-     * right @handle without operators having to type it. Cached in
-     * ai_settings to avoid hitting Telegram on every enable.
-     */
     private function botUsername(): string
     {
         $cached = trim(Settings::string('telegram_bot_username', ''));
         if ($cached !== '') {
             return $cached;
-        }
-
-        if (! $this->botConfigured()) {
-            return '';
         }
 
         try {

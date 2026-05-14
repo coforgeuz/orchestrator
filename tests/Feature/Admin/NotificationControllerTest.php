@@ -20,113 +20,86 @@ function makeNotificationsAdmin(): User
 beforeEach(function (): void {
     Settings::flush();
     Config::set('services.telegram.bot_token', 'fake-token');
-    // Fake outbound Telegram so getMe / setWebhook / setMyCommands succeed.
+    // getMe returns the bot username so the deep link renders.
     Http::fake([
         'api.telegram.org/*' => Http::response(['ok' => true, 'result' => ['username' => 'aiteambot']], 200),
     ]);
 });
 
-it('renders the notifications index for an authenticated admin', function (): void {
+it('renders the page', function (): void {
     $this->actingAs(makeNotificationsAdmin())
         ->get(route('admin.notifications.telegram.index'))
         ->assertOk()
         ->assertSee('Telegram notifications');
 });
 
-it('enabling provisions secret + token + webhook + commands and flashes the deep link', function (): void {
-    Settings::set('telegram_webhook_secret', '');
-
-    $response = $this->actingAs(makeNotificationsAdmin())
-        ->put(route('admin.notifications.telegram.update'), ['enabled' => '1'])
-        ->assertRedirect();
-
-    Settings::flush();
-    expect(Settings::bool('telegram_enabled'))->toBeTrue();
-    expect(Settings::string('telegram_webhook_secret'))->not->toBe('');
-
-    $token = TelegramAuthToken::query()->unconsumed()->unexpired()->first();
-    expect($token)->not->toBeNull();
-
-    $response->assertSessionHas('deep_link', fn (?string $link): bool => is_string($link)
-        && str_starts_with($link, 'https://t.me/aiteambot?start=')
-        && str_ends_with($link, $token->token));
-
-    Http::assertSent(fn ($r) => str_contains($r->url(), '/setWebhook'));
-    Http::assertSent(function ($r): bool {
-        if (! str_contains($r->url(), '/setMyCommands')) {
-            return false;
-        }
-        $commands = $r['commands'] ?? [];
-
-        return isset($commands[0]['command']) && $commands[0]['command'] === 'join';
-    });
-});
-
-it('enabling re-uses an existing unconsumed token without minting a new one', function (): void {
-    TelegramAuthToken::create([
-        'token' => str_repeat('z', 32),
-        'label' => 'preexisting',
-        'expires_at' => now()->addDay(),
-    ]);
-
+it('renders the deep link in the form while currently disabled', function (): void {
     $this->actingAs(makeNotificationsAdmin())
-        ->put(route('admin.notifications.telegram.update'), ['enabled' => '1'])
-        ->assertRedirect();
+        ->get(route('admin.notifications.telegram.index'))
+        ->assertOk()
+        ->assertSee('https://t.me/aiteambot?start=');
 
+    // Token was minted on demand for the preview.
     expect(TelegramAuthToken::query()->unconsumed()->unexpired()->count())->toBe(1);
 });
 
-it('renders the deep link on the first request after enable, then never again', function (): void {
-    $admin = makeNotificationsAdmin();
+it('does not render the deep link once the integration is enabled', function (): void {
+    Settings::set('telegram_enabled', true);
 
-    $this->actingAs($admin)
-        ->put(route('admin.notifications.telegram.update'), ['enabled' => '1'])
-        ->assertRedirect();
-
-    // First GET consumes the flash and renders the link.
-    $this->actingAs($admin)
-        ->get(route('admin.notifications.telegram.index'))
-        ->assertOk()
-        ->assertSee('https://t.me/');
-
-    // Subsequent reload no longer surfaces it.
-    $this->actingAs($admin)
+    $this->actingAs(makeNotificationsAdmin())
         ->get(route('admin.notifications.telegram.index'))
         ->assertOk()
         ->assertDontSee('https://t.me/');
 });
 
-it('enabling without TELEGRAM_BOT_TOKEN flashes an error and skips Telegram calls', function (): void {
-    Config::set('services.telegram.bot_token', '');
+it('saving with enabled=on persists the flag and does not call Telegram', function (): void {
     Http::fake();
 
     $this->actingAs(makeNotificationsAdmin())
         ->put(route('admin.notifications.telegram.update'), ['enabled' => '1'])
-        ->assertRedirect()
-        ->assertSessionHas('error');
+        ->assertRedirect();
 
     expect(Settings::bool('telegram_enabled'))->toBeTrue();
     Http::assertNothingSent();
 });
 
-it('disabling deletes the webhook on Telegram and mints no tokens', function (): void {
-    $this->actingAs(makeNotificationsAdmin())
-        ->put(route('admin.notifications.telegram.update'), [])
-        ->assertRedirect();
-
-    expect(Settings::bool('telegram_enabled'))->toBeFalse();
-    expect(TelegramAuthToken::count())->toBe(0);
-
-    Http::assertSent(fn ($r) => str_contains($r->url(), '/deleteWebhook'));
-});
-
-it('disabling without TELEGRAM_BOT_TOKEN does not hit Telegram', function (): void {
-    Config::set('services.telegram.bot_token', '');
+it('saving with enabled=off persists the flag and does not call Telegram', function (): void {
+    Settings::set('telegram_enabled', true);
     Http::fake();
 
     $this->actingAs(makeNotificationsAdmin())
         ->put(route('admin.notifications.telegram.update'), [])
         ->assertRedirect();
+
+    expect(Settings::bool('telegram_enabled'))->toBeFalse();
+    Http::assertNothingSent();
+});
+
+it('the deep link is hidden by default and reuses the existing token on reload', function (): void {
+    $admin = makeNotificationsAdmin();
+
+    $this->actingAs($admin)
+        ->get(route('admin.notifications.telegram.index'))
+        ->assertOk()
+        ->assertSee('id="telegram-deep-link-row" style="display:none;"', false);
+
+    // Reload should not pile up extra tokens.
+    $this->actingAs($admin)
+        ->get(route('admin.notifications.telegram.index'))
+        ->assertOk();
+
+    expect(TelegramAuthToken::query()->unconsumed()->unexpired()->count())->toBe(1);
+});
+
+it('shows a warning banner when TELEGRAM_BOT_TOKEN is missing and skips the deep link', function (): void {
+    Config::set('services.telegram.bot_token', '');
+    Http::fake();
+
+    $this->actingAs(makeNotificationsAdmin())
+        ->get(route('admin.notifications.telegram.index'))
+        ->assertOk()
+        ->assertSee('TELEGRAM_BOT_TOKEN is not set')
+        ->assertDontSee('https://t.me/');
 
     Http::assertNothingSent();
 });
