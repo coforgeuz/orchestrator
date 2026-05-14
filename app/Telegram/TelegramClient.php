@@ -62,7 +62,7 @@ final class TelegramClient
     {
         $token = trim(Settings::string('telegram_bot_token', ''));
         if ($token === '') {
-            throw new RuntimeException('telegram_bot_token is empty; set it via ai:setting or ai:telegram:enable.');
+            throw new RuntimeException('telegram_bot_token is empty; set it via Admin → Notifications or Admin → Settings.');
         }
 
         $url = self::BASE_URL.'/bot'.$token.'/'.$method;
