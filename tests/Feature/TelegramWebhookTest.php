@@ -28,20 +28,20 @@ function postUpdate(array $payload, string $pathSecret, ?string $headerSecret = 
 
 it('returns 404 when the path secret does not match', function (): void {
     postUpdate(
-        ['message' => ['chat' => ['id' => 1], 'text' => '/join abc']],
+        ['message' => ['chat' => ['id' => 1], 'text' => '/start abc']],
         'wrong-secret',
     )->assertStatus(404);
 });
 
 it('returns 404 when the header secret does not match', function (): void {
     postUpdate(
-        ['message' => ['chat' => ['id' => 1], 'text' => '/join abc']],
+        ['message' => ['chat' => ['id' => 1], 'text' => '/start abc']],
         'topsecret',
         headerSecret: 'wrong-header',
     )->assertStatus(404);
 });
 
-it('processes /join even when the master switch is off so recipients can pre-register', function (): void {
+it('processes /start even when the master switch is off so recipients can pre-register', function (): void {
     Settings::set('telegram_enabled', false);
     TelegramAuthToken::create(['token' => 'pre-auth-token', 'label' => 'early']);
 
@@ -49,14 +49,14 @@ it('processes /join even when the master switch is off so recipients can pre-reg
         'message' => [
             'chat' => ['id' => 5, 'type' => 'private'],
             'from' => ['username' => 'early', 'first_name' => 'Early'],
-            'text' => '/join pre-auth-token',
+            'text' => '/start pre-auth-token',
         ],
     ], 'topsecret')->assertStatus(200);
 
     expect(TelegramRecipient::where('chat_id', 5)->exists())->toBeTrue();
 });
 
-it('registers a recipient and consumes the token on /join <valid>', function (): void {
+it('registers a recipient and consumes the token on /start <valid>', function (): void {
     $token = TelegramAuthToken::create([
         'token' => 'good-token',
         'label' => 'tester',
@@ -66,7 +66,7 @@ it('registers a recipient and consumes the token on /join <valid>', function ():
         'message' => [
             'chat' => ['id' => 99, 'type' => 'private'],
             'from' => ['username' => 'alice', 'first_name' => 'Alice'],
-            'text' => '/join good-token',
+            'text' => '/start good-token',
         ],
     ], 'topsecret')->assertStatus(200);
 
@@ -90,7 +90,7 @@ it('rejects reuse of a consumed token', function (): void {
         'message' => [
             'chat' => ['id' => 22, 'type' => 'private'],
             'from' => ['username' => 'mallory'],
-            'text' => '/join one-shot',
+            'text' => '/start one-shot',
         ],
     ], 'topsecret')->assertStatus(200);
 
@@ -108,7 +108,7 @@ it('rejects an expired token', function (): void {
         'message' => [
             'chat' => ['id' => 33, 'type' => 'private'],
             'from' => ['username' => 'bob'],
-            'text' => '/join expired',
+            'text' => '/start expired',
         ],
     ], 'topsecret')->assertStatus(200);
 
@@ -119,7 +119,7 @@ it('returns 404 when the secret setting itself is empty', function (): void {
     Settings::set('telegram_webhook_secret', '');
 
     postUpdate(
-        ['message' => ['chat' => ['id' => 7], 'text' => '/join whatever']],
+        ['message' => ['chat' => ['id' => 7], 'text' => '/start whatever']],
         '',
     )->assertStatus(404);
 });

@@ -18,13 +18,18 @@ final class TelegramClient
 {
     private const BASE_URL = 'https://api.telegram.org';
 
-    public function sendMessage(int $chatId, string $text): void
+    public function sendMessage(int $chatId, string $text, ?string $parseMode = null): void
     {
-        $this->call('sendMessage', [
+        $payload = [
             'chat_id' => $chatId,
             'text' => $text,
             'disable_web_page_preview' => true,
-        ]);
+        ];
+        if ($parseMode !== null) {
+            $payload['parse_mode'] = $parseMode;
+        }
+
+        $this->call('sendMessage', $payload);
     }
 
     public function setWebhook(string $url, string $secret): void

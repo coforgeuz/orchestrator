@@ -71,7 +71,7 @@ it('includes PR URLs in completed notifications', function (): void {
     Http::assertSent(function ($request): bool {
         $text = (string) ($request['text'] ?? '');
 
-        return str_contains($text, 'PRs:')
+        return str_contains($text, '<b>PRs:</b>')
             && str_contains($text, 'https://github.com/acme/backend/pull/42')
             && str_contains($text, 'https://github.com/acme/frontend/pull/9');
     });
@@ -87,8 +87,9 @@ it('renders a single PR as a single line in completed notifications', function (
     Http::assertSent(function ($request): bool {
         $text = (string) ($request['text'] ?? '');
 
-        return str_contains($text, 'PR: https://github.com/acme/backend/pull/7')
-            && ! str_contains($text, 'PRs:');
+        return str_contains($text, '<b>PR:</b>')
+            && str_contains($text, 'href="https://github.com/acme/backend/pull/7"')
+            && ! str_contains($text, '<b>PRs:</b>');
     });
 });
 
@@ -100,7 +101,7 @@ it('omits the PR section when no PRs are present', function (): void {
     Http::assertSent(function ($request): bool {
         $text = (string) ($request['text'] ?? '');
 
-        return ! str_contains($text, 'PR:') && ! str_contains($text, 'PRs:');
+        return ! str_contains($text, '<b>PR:</b>') && ! str_contains($text, '<b>PRs:</b>');
     });
 });
 
@@ -114,7 +115,8 @@ it('includes PR URLs in failed notifications when partial PRs were opened', func
     Http::assertSent(function ($request): bool {
         $text = (string) ($request['text'] ?? '');
 
-        return str_contains($text, 'PR: https://github.com/acme/backend/pull/12');
+        return str_contains($text, '<b>PR:</b>')
+            && str_contains($text, 'href="https://github.com/acme/backend/pull/12"');
     });
 });
 

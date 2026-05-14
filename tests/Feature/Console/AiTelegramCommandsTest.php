@@ -13,7 +13,7 @@ beforeEach(function (): void {
     Config::set('services.telegram.bot_token', 'fake-token');
 });
 
-it('ai:telegram:install registers the webhook and publishes /join', function (): void {
+it('ai:telegram:install registers the webhook URL with Telegram', function (): void {
     Http::fake([
         'api.telegram.org/*' => Http::response(['ok' => true, 'result' => []], 200),
     ]);
@@ -23,14 +23,6 @@ it('ai:telegram:install registers the webhook and publishes /join', function ():
 
     Http::assertSent(fn ($r) => str_contains($r->url(), '/setWebhook')
         && ($r['url'] ?? null) === 'https://example.com/telegram/webhook/abc');
-    Http::assertSent(function ($r): bool {
-        if (! str_contains($r->url(), '/setMyCommands')) {
-            return false;
-        }
-        $commands = $r['commands'] ?? [];
-
-        return isset($commands[0]['command']) && $commands[0]['command'] === 'join';
-    });
 });
 
 it('ai:telegram:install generates a webhook secret when missing', function (): void {
@@ -52,7 +44,7 @@ it('ai:telegram:install fails when the bot token is missing', function (): void 
     $this->artisan('ai:telegram:install')->assertFailed();
 });
 
-it('ai:telegram:poll --once processes /join and registers a recipient regardless of master switch', function (): void {
+it('ai:telegram:poll --once processes /start and registers a recipient regardless of master switch', function (): void {
     Settings::set('telegram_enabled', false);
 
     TelegramAuthToken::create([
@@ -69,7 +61,7 @@ it('ai:telegram:poll --once processes /join and registers a recipient regardless
                 'message' => [
                     'chat' => ['id' => 1234, 'type' => 'private'],
                     'from' => ['username' => 'alice', 'first_name' => 'Alice'],
-                    'text' => '/join good-token',
+                    'text' => '/start good-token',
                 ],
             ]],
         ], 200),

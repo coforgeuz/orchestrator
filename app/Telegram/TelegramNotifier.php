@@ -12,10 +12,14 @@ use App\Support\Settings;
 use Throwable;
 
 /**
- * High-level facade over TelegramClient. Reads the master switch and the
- * per-event flags, fans out one sendMessage per enabled recipient, and
+ * High-level facade over TelegramClient. Reads the master switch, fans
+ * out one sendMessage per enabled recipient with parse_mode=HTML, and
  * swallows transport errors so a Telegram outage never breaks the
  * orchestration loop.
+ *
+ * Messages are HTML — only `<b>`, `<i>`, `<u>`, `<s>`, `<a>`, `<code>`,
+ * and `<pre>` are honoured by Telegram; everything dynamic must be
+ * escaped with e() to avoid the API rejecting the payload with a 400.
  */
 final class TelegramNotifier
 {
@@ -30,12 +34,10 @@ final class TelegramNotifier
             return;
         }
 
-        $project = $run->project?->name ?? 'unknown project';
         $lines = [
-            'ai-team: run COMPLETED',
-            "Issue: {$run->issue_key}",
-            "Project: {$project}",
-            "Run id: {$run->id}",
+            '🟢 <b>ai-team — run COMPLETED</b>',
+            '',
+            ...$this->runHeader($run),
         ];
         foreach ($this->formatPrLines($prUrls) as $line) {
             $lines[] = $line;
@@ -57,18 +59,16 @@ final class TelegramNotifier
             return;
         }
 
-        $project = $run->project?->name ?? 'unknown project';
         $lines = [
-            'ai-team: run FAILED',
-            "Issue: {$run->issue_key}",
-            "Project: {$project}",
-            "Run id: {$run->id}",
+            '🔴 <b>ai-team — run FAILED</b>',
+            '',
+            ...$this->runHeader($run),
         ];
         if ($task !== null) {
-            $lines[] = "Failed task: {$task->task_id} ({$task->role})";
+            $lines[] = '<b>Failed task:</b> '.e($task->task_id).' ('.e((string) $task->role).')';
         }
         if ($reason !== null && $reason !== '') {
-            $lines[] = 'Reason: '.mb_substr($reason, 0, 800);
+            $lines[] = '<b>Reason:</b> <code>'.e(mb_substr($reason, 0, 800)).'</code>';
         }
         foreach ($this->formatPrLines($prUrls) as $line) {
             $lines[] = $line;
@@ -80,6 +80,43 @@ final class TelegramNotifier
             'issue_key' => $run->issue_key,
             'task_run_id' => $task?->id,
         ]);
+    }
+
+    public function notifyRunPaused(Run $run, string $role, string $question): void
+    {
+        if (! $this->enabled()) {
+            return;
+        }
+
+        $lines = [
+            '⏸ <b>ai-team — run PAUSED</b> (clarification requested)',
+            '',
+            ...$this->runHeader($run),
+            '<b>Role:</b> '.e($role),
+            '',
+            '<b>Question:</b> '.e(mb_substr($question, 0, 800)),
+        ];
+
+        $this->fanOut(implode("\n", $lines), [
+            'action' => 'telegram.notify_paused',
+            'run_id' => $run->id,
+            'issue_key' => $run->issue_key,
+            'role' => $role,
+        ]);
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function runHeader(Run $run): array
+    {
+        $project = $run->project?->name ?? 'unknown project';
+
+        return [
+            '<b>Issue:</b> '.e($run->issue_key),
+            '<b>Project:</b> '.e($project),
+            '<b>Run id:</b> '.e((string) $run->id),
+        ];
     }
 
     /**
@@ -96,38 +133,22 @@ final class TelegramNotifier
         if ($urls === []) {
             return [];
         }
+
         if (count($urls) === 1) {
-            return ['', 'PR: '.$urls[0]];
+            return ['', '<b>PR:</b> '.$this->anchor($urls[0])];
         }
 
-        $lines = ['', 'PRs:'];
+        $lines = ['', '<b>PRs:</b>'];
         foreach ($urls as $url) {
-            $lines[] = '- '.$url;
+            $lines[] = '• '.$this->anchor($url);
         }
 
         return $lines;
     }
 
-    public function notifyRunPaused(Run $run, string $role, string $question): void
+    private function anchor(string $url): string
     {
-        if (! $this->enabled()) {
-            return;
-        }
-
-        $project = $run->project?->name ?? 'unknown project';
-        $text = "ai-team: run PAUSED — clarification requested\n"
-            ."Issue: {$run->issue_key}\n"
-            ."Project: {$project}\n"
-            ."Run id: {$run->id}\n"
-            ."Role: {$role}\n\n"
-            .'Question: '.mb_substr($question, 0, 800);
-
-        $this->fanOut($text, [
-            'action' => 'telegram.notify_paused',
-            'run_id' => $run->id,
-            'issue_key' => $run->issue_key,
-            'role' => $role,
-        ]);
+        return '<a href="'.e($url).'">'.e($url).'</a>';
     }
 
     /**
@@ -152,7 +173,7 @@ final class TelegramNotifier
 
         foreach ($recipients as $recipient) {
             try {
-                $this->client->sendMessage((int) $recipient->chat_id, $text);
+                $this->client->sendMessage((int) $recipient->chat_id, $text, parseMode: 'HTML');
             } catch (Throwable $e) {
                 AiTeamLog::warning('[ai-team] telegram send failed', $logContext + [
                     'chat_id' => (int) $recipient->chat_id,

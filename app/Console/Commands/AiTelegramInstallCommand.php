@@ -15,7 +15,7 @@ use Throwable;
 #[Signature('ai:telegram:install
     {--url= : Public webhook URL. Defaults to APP_URL + /telegram/webhook/<secret>.}
     {--reset-secret : Discard the stored webhook secret and generate a new one before registering.}')]
-#[Description('One-shot: register the Telegram webhook URL and publish the /join command menu.')]
+#[Description('One-shot: register the Telegram webhook URL.')]
 final class AiTelegramInstallCommand extends Command
 {
     public function handle(TelegramClient $client): int
@@ -40,15 +40,6 @@ final class AiTelegramInstallCommand extends Command
             $this->components->error("setWebhook failed: {$e->getMessage()}");
 
             return self::FAILURE;
-        }
-
-        try {
-            $client->setMyCommands([
-                ['command' => 'join', 'description' => 'Join ai-team notifications using a join token.'],
-            ]);
-            $this->components->info('/join command published in the bot menu.');
-        } catch (Throwable $e) {
-            $this->components->warn("setMyCommands failed: {$e->getMessage()}");
         }
 
         return self::SUCCESS;

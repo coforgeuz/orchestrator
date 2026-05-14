@@ -10,19 +10,19 @@ use App\Support\AiTeamLog;
 use Throwable;
 
 /**
- * Single source of truth for the `/join <token>` flow. Both the webhook
- * controller and the long-polling artisan command parse Telegram
- * `update` payloads and forward them here, so the auth/upsert/reply
- * logic stays consistent regardless of how the update arrived.
+ * Single source of truth for the deep-link auth flow. Telegram triggers
+ * `/start <token>` automatically when someone opens a
+ * `https://t.me/<bot>?start=<token>` link — that's the only command we
+ * react to. Anything else is intentionally ignored (no help fallback)
+ * so the bot is silent unless the user actually authenticated.
  */
 final class TelegramJoinHandler
 {
     public function __construct(private readonly TelegramClient $client) {}
 
     /**
-     * Process a Telegram `update` payload. Returns true when a `/join`
-     * command was successfully consumed (used by the poller for logging
-     * — has no effect on transport).
+     * Process a Telegram `update` payload. Returns true when a `/start`
+     * command was successfully consumed.
      *
      * @param  array<string, mixed>  $update
      */
@@ -38,15 +38,15 @@ final class TelegramJoinHandler
             return false;
         }
 
-        if (preg_match('/^\/(?:join|start)\s+(\S+)$/', $text, $m) === 1) {
-            return $this->processJoin($chatId, $m[1], $chat, $from);
+        if (preg_match('/^\/start\s+(\S+)$/', $text, $m) !== 1) {
+            // Silent on anything that isn't a deep-link /start <token>.
+            // Doubles avoided: no fallback reply means there's no second
+            // message racing the auth success message when Telegram
+            // delivers a bare /start alongside the parameterised one.
+            return false;
         }
 
-        $this->safeSend($chatId,
-            'Hi! Send `/join <token>` with the token shown in Admin → Notifications to receive run notifications.',
-        );
-
-        return false;
+        return $this->processJoin($chatId, $m[1], $chat, $from);
     }
 
     /**
@@ -63,7 +63,10 @@ final class TelegramJoinHandler
             ->first();
 
         if ($row === null) {
-            $this->safeSend($chatId, 'Invalid or expired token. Ask an operator for a fresh link.');
+            $this->safeSend(
+                $chatId,
+                '⚠️ Invalid or expired token. Ask an operator for a fresh invite link.',
+            );
 
             return false;
         }
@@ -106,8 +109,9 @@ final class TelegramJoinHandler
             'token_id' => $row->id,
         ]);
 
-        $this->safeSend($chatId,
-            "Notifications enabled. You'll get pings for completed, failed, and paused runs.",
+        $this->safeSend(
+            $chatId,
+            "✅ <b>You're in.</b> You'll get notifications for completed, failed, and paused runs.",
         );
 
         return true;
@@ -116,7 +120,7 @@ final class TelegramJoinHandler
     private function safeSend(int $chatId, string $text): void
     {
         try {
-            $this->client->sendMessage($chatId, $text);
+            $this->client->sendMessage($chatId, $text, parseMode: 'HTML');
         } catch (Throwable $e) {
             AiTeamLog::warning('[ai-team] telegram reply failed', [
                 'action' => 'telegram.reply.failed',
