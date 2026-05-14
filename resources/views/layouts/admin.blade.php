@@ -43,6 +43,9 @@
             <a href="{{ route('admin.drivers.index') }}" class="{{ str_starts_with($r, 'admin.drivers') ? 'active' : '' }}">
                 <i class="nav-icon fa-solid fa-microchip"></i> AI Drivers
             </a>
+            <a href="{{ route('admin.notifications.telegram.index') }}" class="{{ str_starts_with($r, 'admin.notifications') ? 'active' : '' }}">
+                <i class="nav-icon fa-solid fa-bell"></i> Notifications
+            </a>
             <a href="{{ route('admin.settings.index') }}" class="{{ str_starts_with($r, 'admin.settings') ? 'active' : '' }}">
                 <i class="nav-icon fa-solid fa-gear"></i> Settings
             </a>

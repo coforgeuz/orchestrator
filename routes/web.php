@@ -6,6 +6,7 @@ use App\Http\Controllers\Admin\AiDriverController;
 use App\Http\Controllers\Admin\DashboardController;
 use App\Http\Controllers\Admin\FilesystemController;
 use App\Http\Controllers\Admin\LogController;
+use App\Http\Controllers\Admin\NotificationController;
 use App\Http\Controllers\Admin\ProcessController;
 use App\Http\Controllers\Admin\ProjectController;
 use App\Http\Controllers\Admin\RunController;
@@ -51,6 +52,18 @@ Route::middleware('auth')->prefix('admin')->name('admin.')->group(function (): v
     Route::post('processes/{service}/start', [ProcessController::class, 'start'])->name('processes.start');
     Route::post('processes/{service}/stop', [ProcessController::class, 'stop'])->name('processes.stop');
     Route::post('processes/{service}/restart', [ProcessController::class, 'restart'])->name('processes.restart');
+
+    Route::prefix('notifications/telegram')->name('notifications.telegram.')->group(function (): void {
+        Route::get('/', [NotificationController::class, 'index'])->name('index');
+        Route::put('/', [NotificationController::class, 'update'])->name('update');
+        Route::post('webhook', [NotificationController::class, 'setWebhook'])->name('webhook.set');
+        Route::delete('webhook', [NotificationController::class, 'deleteWebhook'])->name('webhook.delete');
+        Route::post('test', [NotificationController::class, 'test'])->name('test');
+        Route::post('tokens', [NotificationController::class, 'storeToken'])->name('tokens.store');
+        Route::delete('tokens/{token}', [NotificationController::class, 'destroyToken'])->name('tokens.destroy');
+        Route::put('recipients/{recipient}', [NotificationController::class, 'updateRecipient'])->name('recipients.update');
+        Route::delete('recipients/{recipient}', [NotificationController::class, 'destroyRecipient'])->name('recipients.destroy');
+    });
 
     Route::get('settings', [SettingController::class, 'index'])->name('settings.index');
     Route::post('settings', [SettingController::class, 'update'])->name('settings.update');
