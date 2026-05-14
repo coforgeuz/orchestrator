@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace App\Telegram;
 
+use App\Models\Project;
+use App\Models\Run;
 use App\Models\TelegramAuthToken;
 use App\Models\TelegramRecipient;
 use App\Support\AiTeamLog;
+use App\Support\Health;
 use Throwable;
 
 /**
@@ -38,15 +41,20 @@ final class TelegramJoinHandler
             return false;
         }
 
-        if (preg_match('/^\/start\s+(\S+)$/', $text, $m) !== 1) {
-            // Silent on anything that isn't a deep-link /start <token>.
-            // Doubles avoided: no fallback reply means there's no second
-            // message racing the auth success message when Telegram
-            // delivers a bare /start alongside the parameterised one.
+        if (preg_match('/^\/start\s+(\S+)$/', $text, $m) === 1) {
+            return $this->processJoin($chatId, $m[1], $chat, $from);
+        }
+
+        // Bare /start from a registered recipient — show a status digest
+        // so operators can check from Telegram. Non-recipients see
+        // nothing (no help fallback) to avoid noise.
+        if ($text === '/start' && TelegramRecipient::query()->where('chat_id', $chatId)->exists()) {
+            $this->sendStatus($chatId);
+
             return false;
         }
 
-        return $this->processJoin($chatId, $m[1], $chat, $from);
+        return false;
     }
 
     /**
@@ -125,6 +133,55 @@ final class TelegramJoinHandler
         );
 
         return true;
+    }
+
+    /**
+     * Status digest emitted in response to a bare /start from a
+     * registered recipient. Lists projects + current poller / queue
+     * health + active run counts so operators can spot-check from
+     * Telegram without opening the admin UI.
+     */
+    private function sendStatus(int $chatId): void
+    {
+        $projects = Project::query()->orderBy('name')->get();
+        $poller = Health::poller();
+        $queue = Health::queue();
+
+        $running = Run::query()->where('status', Run::STATUS_RUNNING)->count();
+        $paused = Run::query()->where('status', Run::STATUS_PAUSED)->count();
+
+        $lines = ['📋 <b>ai-team status</b>', ''];
+
+        if ($projects->isEmpty()) {
+            $lines[] = '<b>Projects:</b> <i>none configured</i>';
+        } else {
+            $lines[] = '<b>Projects:</b>';
+            foreach ($projects as $project) {
+                $icon = $project->enabled ? '🟢' : '⚪️';
+                $key = $project->tracker_project_key ? ' <code>'.e($project->tracker_project_key).'</code>' : '';
+                $lines[] = $icon.' '.e($project->name).$key;
+            }
+        }
+
+        $lines[] = '';
+        $lines[] = '<b>Poller:</b> '.$this->stateIcon($poller['state']).' '.e($poller['message']);
+        $lines[] = '<b>Queue:</b> '.$this->stateIcon($queue['state']).' '.e($queue['message']);
+
+        $lines[] = '';
+        $lines[] = '<b>Runs:</b> '.$running.' running · '.$paused.' paused';
+
+        $this->safeSend($chatId, implode("\n", $lines));
+    }
+
+    private function stateIcon(string $state): string
+    {
+        return match ($state) {
+            Health::STATE_OK => '🟢',
+            Health::STATE_STALE => '🟡',
+            Health::STATE_DOWN => '🔴',
+            Health::STATE_DISABLED => '⚪️',
+            default => '❓',
+        };
     }
 
     private function safeSend(int $chatId, string $text): void

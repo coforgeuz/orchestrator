@@ -2,8 +2,10 @@
 
 declare(strict_types=1);
 
+use App\Models\Project;
 use App\Models\TelegramAuthToken;
 use App\Models\TelegramRecipient;
+use App\Models\TrackerConfig;
 use App\Support\Settings;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Testing\TestResponse;
@@ -77,6 +79,61 @@ it('registers a recipient and consumes the token on /start <valid>', function ()
 
     expect($token->fresh()->consumed_at)->not->toBeNull();
     expect($token->fresh()->consumed_by_chat_id)->toBe(99);
+});
+
+it('replies with a status digest when a registered recipient sends bare /start', function (): void {
+    TelegramRecipient::create([
+        'chat_id' => 4242,
+        'enabled' => true,
+        'authorized_at' => now(),
+    ]);
+
+    $tracker = TrackerConfig::create([
+        'name' => 'tracker-status',
+        'type' => 'jira',
+        'enabled' => true,
+    ]);
+    Project::create([
+        'name' => 'StatusProject',
+        'tracker_config_id' => $tracker->id,
+        'tracker_project_key' => 'STAT',
+        'enabled' => true,
+    ]);
+
+    postUpdate([
+        'message' => [
+            'chat' => ['id' => 4242, 'type' => 'private'],
+            'from' => ['username' => 'op'],
+            'text' => '/start',
+        ],
+    ], 'topsecret')->assertStatus(200);
+
+    Http::assertSent(function ($r): bool {
+        if (! str_contains($r->url(), '/sendMessage')) {
+            return false;
+        }
+        $text = (string) ($r['text'] ?? '');
+
+        return str_contains($text, '<b>ai-team status</b>')
+            && str_contains($text, 'StatusProject')
+            && str_contains($text, '<b>Poller:</b>')
+            && str_contains($text, '<b>Queue:</b>')
+            && str_contains($text, '<b>Runs:</b>');
+    });
+});
+
+it('stays silent on bare /start from an unknown chat', function (): void {
+    Http::fake();
+
+    postUpdate([
+        'message' => [
+            'chat' => ['id' => 999, 'type' => 'private'],
+            'from' => ['username' => 'stranger'],
+            'text' => '/start',
+        ],
+    ], 'topsecret')->assertStatus(200);
+
+    Http::assertNothingSent();
 });
 
 it('stays silent when a registered recipient re-fires /start with a consumed token', function (): void {
