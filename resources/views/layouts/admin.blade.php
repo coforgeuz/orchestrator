@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>@yield('title', 'ai-team admin')</title>
+    <link rel="icon" type="image/png" href="{{ asset('images/dark_logo.png') }}">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" referrerpolicy="no-referrer">
     <link rel="stylesheet" href="{{ asset('css/admin.css') }}">
     <script src="{{ asset('js/admin-live.js') }}" defer></script>
@@ -13,8 +14,7 @@
 <div class="app-shell">
     <aside class="sidebar">
         <div class="sidebar-brand">
-            <span class="brand-mark">AI</span>
-            <span class="brand-name">ai-team</span>
+            <img class="brand-logo" src="{{ asset('images/dark_logo.png') }}" alt="ai-team">
         </div>
 
         @php $r = request()->route()?->getName() ?? ''; @endphp
