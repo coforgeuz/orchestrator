@@ -32,6 +32,7 @@ a:hover { text-decoration: underline; }
 }
 .sidebar-brand .brand-logo {
   height: 34px; width: auto; max-width: 100%; display: block;
+  filter: invert(1) brightness(2);
 }
 
 .sidebar-nav { padding: 12px 10px; flex: 1; overflow-y: auto; }
@@ -246,7 +247,7 @@ form .submit-row { margin-top: 8px; }
 }
 .login-card h1 { text-align: center; margin-bottom: 18px; }
 .login-logo { display: flex; justify-content: center; margin-bottom: 24px; }
-.login-logo img { width: 180px; height: auto; max-width: 100%; display: block; }
+.login-logo img { height: 34px; width: auto; max-width: 100%; display: block; }
 
 /* Dashboard health cards */
 .health-grid {
