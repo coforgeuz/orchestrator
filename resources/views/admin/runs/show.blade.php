@@ -83,7 +83,15 @@
                 @endphp
                 <tr><th>Duration</th><td>{{ \App\Support\Duration::humanize($run->created_at, $durationEnd) }}@unless ($isTerminal) <span class="muted">(running)</span>@endunless</td></tr>
                 @if ($run->summary)
-                    <tr><th>Summary</th><td><pre style="margin:0; white-space:pre-wrap;">{{ $run->summary }}</pre></td></tr>
+                    <tr>
+                        <th>Summary</th>
+                        <td>
+                            <details>
+                                <summary style="cursor:pointer;">Show summary</summary>
+                                <pre style="margin:6px 0 0; white-space:pre-wrap;">{{ $run->summary }}</pre>
+                            </details>
+                        </td>
+                    </tr>
                 @endif
             </tbody>
         </table>
@@ -154,25 +162,7 @@
                 <select id="role" name="role">
                     <option value="">All agents</option>
                     @foreach ($roles as $role)
-                        <option value="{{ $role->value }}" @selected($filters['role'] === $role->value)>{{ $role->value }}</option>
-                    @endforeach
-                </select>
-            </div>
-            <div class="field">
-                <label for="level">Level</label>
-                <select id="level" name="level">
-                    <option value="">All</option>
-                    @foreach (['info','warning','error','debug'] as $lvl)
-                        <option value="{{ $lvl }}" @selected($filters['level'] === $lvl)>{{ $lvl }}</option>
-                    @endforeach
-                </select>
-            </div>
-            <div class="field">
-                <label for="action">Action</label>
-                <select id="action" name="action">
-                    <option value="">All</option>
-                    @foreach ($availableActions as $a)
-                        <option value="{{ $a }}" @selected($filters['action'] === $a)>{{ $a }}</option>
+                        <option value="{{ $role->value }}" @selected($filters['role'] === $role->value)>{{ \App\Support\Formatting\ActorName::format($role->value) }}</option>
                     @endforeach
                 </select>
             </div>
@@ -195,8 +185,6 @@
             $runStreamUrl = route('admin.runs.logs.json', array_filter([
                 'run'         => $run->id,
                 'role'        => $filters['role'] ?: null,
-                'level'       => $filters['level'] ?: null,
-                'action'      => $filters['action'] ?: null,
                 'task_run_id' => $filters['task_run_id'] ?: null,
             ]));
             $runMaxId = $logs->isNotEmpty() ? (int) $logs->first()->id : 0;
@@ -206,6 +194,9 @@
              data-url="{{ $runStreamUrl }}"
              data-since-id="{{ $runMaxId }}"
              data-show-run="0"
+             data-show-level="0"
+             data-show-action="0"
+             data-full-role-labels="1"
              style="display:flex; align-items:center; gap:10px; margin: 6px 0 10px;">
             <span id="log-stream-indicator" class="tag green">● live</span>
             <span id="log-stream-counter" class="muted" style="font-size:12px;"></span>
@@ -216,9 +207,7 @@
             <thead>
                 <tr>
                     <th style="width: 165px;">Time</th>
-                    <th style="width: 80px;">Level</th>
-                    <th style="width: 110px;">Agent</th>
-                    <th style="width: 175px;">Action</th>
+                    <th style="width: 160px;">Agent</th>
                     <th>Message</th>
                 </tr>
             </thead>
@@ -226,16 +215,8 @@
                 @foreach ($logs as $log)
                     <tr class="log-row" data-log-id="{{ $log->id }}">
                         <td class="mono">{{ $log->created_at?->toDateTimeString() }}</td>
-                        <td><span class="tag tag-level {{ $log->level }}">{{ $log->level }}</span></td>
                         <td>
-                            @if ($log->agent_role)
-                                <span class="tag">{{ $log->agent_role }}</span>
-                            @else <span class="muted">—</span> @endif
-                        </td>
-                        <td>
-                            @if ($log->action)
-                                <code>{{ $log->action }}</code>
-                            @else <span class="muted">—</span> @endif
+                            <span class="tag">{{ \App\Support\Formatting\ActorName::format($log->agent_role) }}</span>
                         </td>
                         <td>
                             <div>{{ $log->message }}</div>

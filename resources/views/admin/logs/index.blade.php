@@ -124,7 +124,7 @@
                             @endif
                         </td>
                         <td>
-                            <div>{{ $log->message }}</div>
+                            <div>{{ \App\Support\AiTeamLog::stripBrandPrefix((string) $log->message) }}</div>
                             @if (! empty($log->context))
                                 <button type="button" class="ctx-toggle" onclick="this.nextElementSibling.classList.toggle('show')">show context</button>
                                 <pre class="ctx-pre">{{ json_encode($log->context, JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES) }}</pre>

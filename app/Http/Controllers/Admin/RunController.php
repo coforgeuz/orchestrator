@@ -12,6 +12,7 @@ use App\Models\Run;
 use App\Models\TaskRun;
 use App\Orchestration\Contracts\TaskOrchestrator;
 use App\Support\AiTeamLog;
+use App\Support\Formatting\ActivityLogFormatter;
 use App\Support\LiveAgentOutput;
 use App\Tasks\TaskItem;
 use Illuminate\Http\JsonResponse;
@@ -54,6 +55,8 @@ final class RunController extends Controller
         $run->refresh();
         $run->load(['tasks' => fn ($q) => $q->orderBy('id')]);
 
+        $previousActions = $this->previousActionsForRunLogs($run->id, $logs);
+
         return response()->json([
             'logs' => $logs->map(fn (AgentLog $log) => [
                 'id' => $log->id,
@@ -62,7 +65,7 @@ final class RunController extends Controller
                 'level' => $log->level,
                 'agent_role' => $log->agent_role,
                 'action' => $log->action,
-                'message' => $log->message,
+                'message' => $this->humanLogMessage($log, $previousActions[$log->id] ?? null),
                 'context' => $log->context,
             ])->values(),
             'max_id' => (int) (AgentLog::query()->forRun($run->id)->max('id') ?? 0),
@@ -170,6 +173,11 @@ final class RunController extends Controller
         }
 
         $logs = $logsQuery->paginate(25, ['*'], 'logs')->withQueryString();
+
+        $previousActions = $this->previousActionsForRunLogs($run->id, $logs->getCollection());
+        foreach ($logs->getCollection() as $log) {
+            $log->setAttribute('message', $this->humanLogMessage($log, $previousActions[$log->id] ?? null));
+        }
 
         $availableActions = AgentLog::query()
             ->forRun($run->id)
@@ -470,5 +478,73 @@ final class RunController extends Controller
         $base = basename(rtrim($root, '/'));
 
         return $base !== '' ? $base : 'PR';
+    }
+
+    /**
+     * Render the plain-language version of a log row for the runs/show
+     * page. Strips the internal `[ai-team]` prefix and, when the row
+     * carries a recognised action code, replaces the raw message with
+     * the static template from ActivityLogFormatter. The DB row itself
+     * is never mutated — only the displayed value here.
+     */
+    private function humanLogMessage(AgentLog $log, ?string $previousAction): string
+    {
+        $action = $log->action;
+
+        if ($action !== null && $action !== '') {
+            return ActivityLogFormatter::format(
+                $action,
+                ($log->context ?? []) + ['role' => $log->agent_role],
+                $previousAction,
+                seed: (int) $log->id,
+            );
+        }
+
+        return AiTeamLog::stripBrandPrefix((string) $log->message);
+    }
+
+    /**
+     * For each log row in the batch, look up the action of the
+     * immediately preceding agent_log entry on the same run so the
+     * formatter can pick the right template variant (e.g. pm.planning
+     * has a different opening when it directly follows task.assigned).
+     *
+     * @param  iterable<AgentLog>  $logs
+     * @return array<int, ?string> log id => previous action code
+     */
+    private function previousActionsForRunLogs(int $runId, iterable $logs): array
+    {
+        $ids = [];
+        foreach ($logs as $log) {
+            $ids[] = $log->id;
+        }
+        if ($ids === []) {
+            return [];
+        }
+
+        $minId = min($ids);
+
+        $rows = AgentLog::query()
+            ->where('run_id', $runId)
+            ->where('id', '>=', $minId - 1)
+            ->orderBy('id')
+            ->get(['id', 'action']);
+
+        $previousByRowId = [];
+        $previousAction = AgentLog::query()
+            ->where('run_id', $runId)
+            ->where('id', '<', $minId)
+            ->whereNotNull('action')
+            ->orderByDesc('id')
+            ->value('action');
+
+        foreach ($rows as $row) {
+            $previousByRowId[$row->id] = $previousAction;
+            if ($row->action !== null && $row->action !== '') {
+                $previousAction = $row->action;
+            }
+        }
+
+        return $previousByRowId;
     }
 }

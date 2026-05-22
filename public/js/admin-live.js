@@ -231,6 +231,26 @@
         let live = true;
         let liveCount = 0;
         const showRunCol = root.getAttribute('data-show-run') === '1';
+        const showLevelCol = root.getAttribute('data-show-level') !== '0';
+        const showActionCol = root.getAttribute('data-show-action') !== '0';
+        const fullRoleLabels = root.getAttribute('data-full-role-labels') === '1';
+        const roleLabels = {
+            pm: 'Project Manager',
+            backend: 'Backend Engineer',
+            frontend: 'Frontend Engineer',
+            qa: 'QA Engineer',
+            security: 'Security Engineer',
+        };
+        const brandName = 'Coforge';
+        const formatRole = (raw) => {
+            if (!raw) return fullRoleLabels ? brandName : '';
+            const key = String(raw).trim().toLowerCase();
+            if (key === '' || key === '-' || key === 'system') {
+                return fullRoleLabels ? brandName : raw;
+            }
+            if (!fullRoleLabels) return raw;
+            return roleLabels[key] || brandName;
+        };
 
         const indicator = document.getElementById('log-stream-indicator');
 
@@ -292,12 +312,18 @@
                     ? `<a href="${escapeHtml(log.run_url || '#')}#logs">${escapeHtml(log.issue_key || ('run #' + log.run_id))}</a>`
                     : escapeHtml(log.issue_key || '—')}</td>`
                 : '';
+            const levelCell = showLevelCol
+                ? `<td><span class="tag tag-level ${escapeHtml(log.level || '')}">${escapeHtml(log.level || '')}</span></td>`
+                : '';
+            const actionCell = showActionCol
+                ? `<td>${log.action ? `<code>${escapeHtml(log.action)}</code>` : '<span class="muted">—</span>'}</td>`
+                : '';
             return `
                 <tr class="log-row">
                     <td class="mono">${escapeHtml(log.created_at_human || '')}</td>
-                    <td><span class="tag tag-level ${escapeHtml(log.level || '')}">${escapeHtml(log.level || '')}</span></td>
-                    <td>${log.agent_role ? `<span class="tag">${escapeHtml(log.agent_role)}</span>` : '<span class="muted">—</span>'}</td>
-                    <td>${log.action ? `<code>${escapeHtml(log.action)}</code>` : '<span class="muted">—</span>'}</td>
+                    ${levelCell}
+                    <td>${log.agent_role || fullRoleLabels ? `<span class="tag">${escapeHtml(formatRole(log.agent_role))}</span>` : '<span class="muted">—</span>'}</td>
+                    ${actionCell}
                     ${issueCell}
                     <td><div>${escapeHtml(log.message || '')}</div>${ctx}</td>
                 </tr>

@@ -12,6 +12,7 @@ use App\Models\ProjectPath;
 use App\Models\Run;
 use App\Models\TaskRun;
 use App\Support\AiTeamLog;
+use App\Support\Formatting\JiraCommentFormatter;
 use App\Support\Settings;
 use App\Tasks\Contracts\TrackerRegistry;
 use App\Telegram\TelegramNotifier;
@@ -127,33 +128,10 @@ final class FinalizeRun implements ShouldQueue
 
         $prUrl = $prUrls === [] ? null : reset($prUrls);
 
-        if ($prUrls !== []) {
-            $body = count($prUrls) === 1
-                ? 'PR opened: '.reset($prUrls)
-                : "PRs opened:\n".implode("\n", array_map(
-                    static fn (string $url): string => "- {$url}",
-                    array_values($prUrls),
-                ));
-
-            try {
-                $tracker->addComment($run->issue_key, $body, Role::ProjectManager);
-                AiTeamLog::info("[ai-team] PR URLs posted to {$run->issue_key}", [
-                    'action' => 'comment.posted',
-                    'run_id' => $run->id,
-                    'issue_key' => $run->issue_key,
-                    'role' => Role::ProjectManager->value,
-                    'preview' => mb_substr($body, 0, 200),
-                ]);
-            } catch (Throwable $e) {
-                AiTeamLog::warning("[ai-team] failed to post PR URLs to {$run->issue_key}: {$e->getMessage()}", [
-                    'action' => 'comment.failed',
-                    'run_id' => $run->id,
-                    'issue_key' => $run->issue_key,
-                    'role' => Role::ProjectManager->value,
-                    'exception' => $e::class,
-                ]);
-            }
-        }
+        // PR URLs are folded into the single closing summary below — we
+        // intentionally don't post a separate "PRs opened" comment, since
+        // the spec forbids bullet lists in Jira comments and asks for one
+        // human-oriented summary at the end of the run.
 
         try {
             $tracker->transition($run->issue_key, $reviewStatus);
@@ -166,7 +144,11 @@ final class FinalizeRun implements ShouldQueue
             try {
                 $tracker->addComment(
                     $run->issue_key,
-                    "ai-team finished the run and moved this task to {$reviewStatus}.",
+                    JiraCommentFormatter::finishedSummary(
+                        $run->issue_key,
+                        $reviewStatus,
+                        array_values($prUrls),
+                    ),
                     Role::ProjectManager,
                 );
                 AiTeamLog::info("[ai-team] review comment posted on {$run->issue_key}", [
@@ -204,7 +186,7 @@ final class FinalizeRun implements ShouldQueue
                 'issue_key' => $run->issue_key,
             ]);
             try {
-                $tracker->addComment($run->issue_key, 'ai-team cleared the assignee.', Role::ProjectManager);
+                $tracker->addComment($run->issue_key, JiraCommentFormatter::assigneeCleared(), Role::ProjectManager);
                 AiTeamLog::info("[ai-team] unassign comment posted on {$run->issue_key}", [
                     'action' => 'comment.posted',
                     'run_id' => $run->id,

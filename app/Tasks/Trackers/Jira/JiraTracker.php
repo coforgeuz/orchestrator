@@ -271,6 +271,7 @@ final class JiraTracker implements TaskTracker
 
         if ($roleAccountId === '') {
             AiTeamLog::info('[ai-team] jira assign falling back to service accountId', [
+                'action' => 'jira_assign_falling_back_to_service_accountid',
                 'issue_key' => $taskId,
                 'assignee' => $assignee->value,
             ]);

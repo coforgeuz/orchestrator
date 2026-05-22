@@ -8,6 +8,7 @@ use App\Agents\Role;
 use App\Http\Controllers\Controller;
 use App\Models\AgentLog;
 use App\Models\Project;
+use App\Support\AiTeamLog;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -18,7 +19,7 @@ final class LogController extends Controller
     public function stream(Request $request): JsonResponse
     {
         $sinceId = (int) $request->query('since_id', 0);
-        $limit   = max(1, min(100, (int) $request->query('limit', 40)));
+        $limit = max(1, min(100, (int) $request->query('limit', 40)));
 
         $query = AgentLog::query()
             ->forRole($request->query('role') ?: null)
@@ -61,17 +62,17 @@ final class LogController extends Controller
     private function serialize(AgentLog $log): array
     {
         return [
-            'id'         => $log->id,
+            'id' => $log->id,
             'created_at' => $log->created_at?->toIso8601String(),
             'created_at_human' => $log->created_at?->toDateTimeString(),
-            'level'      => $log->level,
+            'level' => $log->level,
             'agent_role' => $log->agent_role,
-            'action'     => $log->action,
-            'issue_key'  => $log->issue_key,
-            'run_id'     => $log->run_id,
-            'message'    => $log->message,
-            'context'    => $log->context,
-            'run_url'    => $log->run_id ? route('admin.runs.show', $log->run_id) : null,
+            'action' => $log->action,
+            'issue_key' => $log->issue_key,
+            'run_id' => $log->run_id,
+            'message' => AiTeamLog::stripBrandPrefix((string) $log->message),
+            'context' => $log->context,
+            'run_url' => $log->run_id ? route('admin.runs.show', $log->run_id) : null,
         ];
     }
 
@@ -109,16 +110,16 @@ final class LogController extends Controller
         $projects = Project::query()->orderBy('name')->get(['id', 'name']);
 
         return view('admin.logs.index', [
-            'logs'             => $logs,
-            'roles'            => Role::cases(),
+            'logs' => $logs,
+            'roles' => Role::cases(),
             'availableActions' => $availableActions,
-            'projects'         => $projects,
+            'projects' => $projects,
             'filters' => [
-                'role'       => (string) $request->query('role', ''),
-                'level'      => (string) $request->query('level', ''),
-                'action'     => (string) $request->query('action', ''),
-                'q'          => (string) $request->query('q', ''),
-                'run_id'     => (string) $request->query('run_id', ''),
+                'role' => (string) $request->query('role', ''),
+                'level' => (string) $request->query('level', ''),
+                'action' => (string) $request->query('action', ''),
+                'q' => (string) $request->query('q', ''),
+                'run_id' => (string) $request->query('run_id', ''),
                 'project_id' => (string) $request->query('project_id', ''),
             ],
         ]);
@@ -129,6 +130,6 @@ final class LogController extends Controller
         $deleted = AgentLog::query()->delete();
 
         return redirect()->route('admin.logs.index')
-            ->with('status', "Cleared {$deleted} log entr" . ($deleted === 1 ? 'y' : 'ies') . '.');
+            ->with('status', "Cleared {$deleted} log entr".($deleted === 1 ? 'y' : 'ies').'.');
     }
 }

@@ -19,6 +19,7 @@ use App\Models\TaskRun;
 use App\Orchestration\Contracts\TaskOrchestrator;
 use App\Orchestration\Jobs\RunAgentTask;
 use App\Support\AiTeamLog;
+use App\Support\Formatting\JiraCommentFormatter;
 use App\Support\HttpErrorContext;
 use App\Support\ProjectResolver;
 use App\Support\Settings;
@@ -282,7 +283,7 @@ final class Orchestrator implements TaskOrchestrator
 
         $this->safeTransition($task->id, $tracker, $inProgress);
         $this->safeComment($task->id, $tracker,
-            "ai-team picked up this task as {$role->value} and moved it to {$inProgress}.",
+            JiraCommentFormatter::pickup($role),
             $role,
         );
 
@@ -477,7 +478,7 @@ final class Orchestrator implements TaskOrchestrator
 
         $this->safeTransition($task->id, $tracker, $inProgress);
         $this->safeComment($task->id, $tracker,
-            "ai-team resuming this task as {$assignee->value} after clarification — moved to {$inProgress}.",
+            JiraCommentFormatter::resumeAfterClarification($assignee),
             $assignee,
         );
 
@@ -563,7 +564,7 @@ final class Orchestrator implements TaskOrchestrator
 
         $this->safeTransition($task->id, $tracker, $inProgress);
         $this->safeComment($task->id, $tracker,
-            "ai-team picked up this task and moved it to {$inProgress}.",
+            JiraCommentFormatter::pickup(Role::ProjectManager),
             Role::ProjectManager,
         );
         try {
@@ -602,7 +603,7 @@ final class Orchestrator implements TaskOrchestrator
         $inProgress = Settings::string('status_in_progress', 'In Progress');
         $this->safeTransition($task->id, $tracker, $inProgress);
         $this->safeComment($task->id, $tracker,
-            "ai-team resuming this task after clarification — moved to {$inProgress}.",
+            JiraCommentFormatter::resumeAfterClarification(Role::ProjectManager),
             Role::ProjectManager,
         );
 
@@ -641,8 +642,7 @@ final class Orchestrator implements TaskOrchestrator
     private function pausePmForClarification(Run $run, TaskItem $task, Project $project, string $question): Run
     {
         $tracker = $this->trackers->for($project);
-        $body = "[PM] Clarification requested before planning {$task->id}:\n\n{$question}\n\n"
-              .'Reply on this task and move it back to To Do to resume.';
+        $body = JiraCommentFormatter::pmClarification($question);
 
         try {
             $tracker->addComment($task->id, $body, Role::ProjectManager);

@@ -17,6 +17,7 @@ use App\Models\TaskRun;
 use App\Orchestration\DependencyChecker;
 use App\Orchestration\PromptComposer;
 use App\Support\AiTeamLog;
+use App\Support\Formatting\JiraCommentFormatter;
 use App\Support\HttpErrorContext;
 use App\Support\LiveAgentOutput;
 use App\Support\ProjectResolver;
@@ -444,8 +445,10 @@ final class RunAgentTask implements ShouldQueue
             return;
         }
 
-        $prefix = $role->commentPrefix();
-        $body = "{$prefix} Subtask {$task->task_id} ({$task->title}) — done.\n\n{$output}";
+        // Raw agent output stays on TaskRun.output for internal review;
+        // the Jira comment must not leak file paths, commit hashes, or
+        // tool output, so we post a short first-person template instead.
+        $body = JiraCommentFormatter::workerCompletion($role);
 
         try {
             $trackers->for($project)->addComment($run->issue_key, $body, $role);
@@ -497,9 +500,7 @@ final class RunAgentTask implements ShouldQueue
         TrackerRegistry $trackers,
     ): void {
         $role = Role::from($task->role);
-        $prefix = $role->commentPrefix();
-        $body = "{$prefix} Clarification requested for subtask {$task->task_id} ({$task->title}):\n\n{$question}\n\n"
-              .'Reply on this task and move it back to To Do to resume.';
+        $body = JiraCommentFormatter::workerClarification($role, $question);
 
         try {
             $project = $run->project;
