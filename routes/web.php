@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Http\Controllers\Admin\AiDriverController;
 use App\Http\Controllers\Admin\DashboardController;
 use App\Http\Controllers\Admin\FilesystemController;
+use App\Http\Controllers\Admin\IntegrationController;
 use App\Http\Controllers\Admin\LogController;
 use App\Http\Controllers\Admin\NotificationController;
 use App\Http\Controllers\Admin\ProcessController;
@@ -62,6 +63,19 @@ Route::middleware('auth')->prefix('admin')->name('admin.')->group(function (): v
     Route::post('settings', [SettingController::class, 'update'])->name('settings.update');
     Route::delete('settings/{setting}', [SettingController::class, 'destroy'])->name('settings.destroy');
     Route::resource('drivers', AiDriverController::class)->except(['show']);
+
+    Route::get('integrations', [IntegrationController::class, 'index'])->name('integrations.index');
+    Route::get('integrations/create', [IntegrationController::class, 'create'])->name('integrations.create');
+    Route::post('integrations', [IntegrationController::class, 'store'])->name('integrations.store');
+    Route::get('integrations/{integration}', [IntegrationController::class, 'show'])->name('integrations.show');
+    Route::delete('integrations/{integration}', [IntegrationController::class, 'destroy'])->name('integrations.destroy');
+
+    Route::prefix('integrations/claude/oauth')->name('integrations.claude.oauth.')->group(function (): void {
+        Route::post('start', [IntegrationController::class, 'oauthStart'])->name('start');
+        Route::get('{session}/status', [IntegrationController::class, 'oauthStatus'])->name('status');
+        Route::post('{session}/code', [IntegrationController::class, 'oauthCode'])->name('code');
+        Route::post('{session}/cancel', [IntegrationController::class, 'oauthCancel'])->name('cancel');
+    });
     Route::resource('trackers', TrackerConfigController::class)->except(['show']);
     Route::get('trackers/{tracker}/projects', [TrackerConfigController::class, 'projects'])->name('trackers.projects');
 
