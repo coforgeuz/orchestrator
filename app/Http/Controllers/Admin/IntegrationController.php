@@ -15,23 +15,46 @@ use Illuminate\View\View;
 
 final class IntegrationController extends Controller
 {
+    /**
+     * Statically defined catalogue of available providers. Credentials for
+     * each are stored in the `integrations` table; this list is the source
+     * of truth for what shows up as a card on the index page.
+     *
+     * @var list<array{key: string, name: string, description: string, icon: string, modes: list<string>}>
+     */
+    private const PROVIDERS = [
+        [
+            'key' => 'claude',
+            'name' => 'Claude',
+            'description' => 'Anthropic Claude via subscription (OAuth) or API token.',
+            'icon' => 'fa-solid fa-robot',
+            'modes' => ['subscription', 'api_token'],
+        ],
+    ];
+
     public function __construct(private readonly ClaudeAuthService $claudeAuth) {}
 
     public function index(): View
     {
+        $existing = Integration::query()
+            ->orderByDesc('id')
+            ->get()
+            ->groupBy('provider');
+
+        $providers = array_map(static function (array $p) use ($existing): array {
+            $rows = $existing->get($p['key']);
+            $primary = $rows?->first();
+
+            return [
+                ...$p,
+                'enabled' => $primary !== null,
+                'integration' => $primary,
+                'count' => $rows?->count() ?? 0,
+            ];
+        }, self::PROVIDERS);
+
         return view('admin.integrations.index', [
-            'integrations' => Integration::orderByDesc('id')->get(),
-        ]);
-    }
-
-    public function create(Request $request): View
-    {
-        $provider = (string) $request->query('provider', 'claude');
-        $mode = (string) $request->query('mode', 'subscription');
-
-        return view('admin.integrations.create', [
-            'provider' => $provider,
-            'mode' => in_array($mode, ['subscription', 'api_token'], true) ? $mode : 'subscription',
+            'providers' => $providers,
         ]);
     }
 
@@ -43,29 +66,25 @@ final class IntegrationController extends Controller
             $row = $this->claudeAuth->saveApiToken($data['token'], $data['label']);
 
             return redirect()->route('admin.integrations.index')
-                ->with('status', "API token integration '{$row->label}' saved.");
+                ->with('status', "Claude API token '{$row->label}' saved.");
         }
 
-        // mode = subscription (manual paste path — interactive flow uses the
-        // dedicated oauth endpoints, not this one).
         $row = $this->claudeAuth->saveManualSubscriptionToken($data['token'], $data['label']);
 
         return redirect()->route('admin.integrations.index')
-            ->with('status', "Subscription credential '{$row->label}' saved.");
+            ->with('status', "Claude subscription credential '{$row->label}' saved.");
     }
 
-    public function show(Integration $integration): View
+    public function disable(string $provider): RedirectResponse
     {
-        return view('admin.integrations.show', ['integration' => $integration]);
-    }
+        if (! in_array($provider, array_column(self::PROVIDERS, 'key'), true)) {
+            abort(404);
+        }
 
-    public function destroy(Integration $integration): RedirectResponse
-    {
-        $label = $integration->label ?? ('#'.$integration->id);
-        $integration->delete();
+        $count = Integration::query()->where('provider', $provider)->delete();
 
         return redirect()->route('admin.integrations.index')
-            ->with('status', "Integration '{$label}' deleted.");
+            ->with('status', "Disabled {$provider} ({$count} credential(s) removed).");
     }
 
     public function oauthStart(): JsonResponse

@@ -65,10 +65,8 @@ Route::middleware('auth')->prefix('admin')->name('admin.')->group(function (): v
     Route::resource('drivers', AiDriverController::class)->except(['show']);
 
     Route::get('integrations', [IntegrationController::class, 'index'])->name('integrations.index');
-    Route::get('integrations/create', [IntegrationController::class, 'create'])->name('integrations.create');
     Route::post('integrations', [IntegrationController::class, 'store'])->name('integrations.store');
-    Route::get('integrations/{integration}', [IntegrationController::class, 'show'])->name('integrations.show');
-    Route::delete('integrations/{integration}', [IntegrationController::class, 'destroy'])->name('integrations.destroy');
+    Route::delete('integrations/{provider}', [IntegrationController::class, 'disable'])->name('integrations.disable');
 
     Route::prefix('integrations/claude/oauth')->name('integrations.claude.oauth.')->group(function (): void {
         Route::post('start', [IntegrationController::class, 'oauthStart'])->name('start');
@@ -76,6 +74,7 @@ Route::middleware('auth')->prefix('admin')->name('admin.')->group(function (): v
         Route::post('{session}/code', [IntegrationController::class, 'oauthCode'])->name('code');
         Route::post('{session}/cancel', [IntegrationController::class, 'oauthCancel'])->name('cancel');
     });
+
     Route::resource('trackers', TrackerConfigController::class)->except(['show']);
     Route::get('trackers/{tracker}/projects', [TrackerConfigController::class, 'projects'])->name('trackers.projects');
 

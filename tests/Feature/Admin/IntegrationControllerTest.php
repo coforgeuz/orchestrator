@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Models\Integration;
 use App\Models\User;
+use Illuminate\Support\Facades\Queue;
 
 function makeIntegrationAdmin(): User
 {
@@ -53,42 +54,38 @@ it('persists a manual subscription integration', function (): void {
     $this->post(route('admin.integrations.store'), [
         'provider' => 'claude',
         'mode' => 'subscription',
-        'label' => 'personal-oauth',
-        'token' => '{"accessToken":"abc","expiresAt":1234567890}',
+        'token' => 'raw-access-token',
     ])->assertRedirect(route('admin.integrations.index'));
 
-    $row = Integration::firstWhere('label', 'personal-oauth');
+    $row = Integration::where('provider', 'claude')->where('mode', 'subscription')->first();
     expect($row)->not->toBeNull();
-    expect($row->mode)->toBe('subscription');
-    expect($row->meta)->toHaveKey('expires_at');
+    expect($row->meta)->toMatchArray(['source' => 'manual_paste']);
 });
 
-it('deletes an integration', function (): void {
+it('disables a provider by deleting all its integrations', function (): void {
     $this->actingAs(makeIntegrationAdmin());
-    $row = Integration::factory()->create();
+    Integration::factory()->count(2)->create(['provider' => 'claude']);
 
-    $this->delete(route('admin.integrations.destroy', $row))
+    $this->delete(route('admin.integrations.disable', 'claude'))
         ->assertRedirect(route('admin.integrations.index'));
 
-    expect(Integration::find($row->id))->toBeNull();
+    expect(Integration::where('provider', 'claude')->count())->toBe(0);
 });
 
-it('shows an integration with masked token', function (): void {
+it('rejects disabling an unknown provider', function (): void {
     $this->actingAs(makeIntegrationAdmin());
-    $row = Integration::factory()->create(['token' => 'sk-ant-supersecret-abcd']);
 
-    $this->get(route('admin.integrations.show', $row))
-        ->assertOk()
-        ->assertSee('abcd')
-        ->assertDontSee('sk-ant-supersecret-abcd');
+    $this->delete(route('admin.integrations.disable', 'unknown'))
+        ->assertNotFound();
 });
 
 it('starts an oauth session and returns a session id', function (): void {
+    Queue::fake();
     $this->actingAs(makeIntegrationAdmin());
 
-    $res = $this->postJson(route('admin.integrations.claude.oauth.start'));
-
-    $res->assertOk()->assertJsonStructure(['session_id', 'status']);
+    $this->postJson(route('admin.integrations.claude.oauth.start'))
+        ->assertOk()
+        ->assertJsonStructure(['session_id', 'status']);
 });
 
 it('accepts a submitted oauth code', function (): void {
