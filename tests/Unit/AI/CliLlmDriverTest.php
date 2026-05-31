@@ -127,6 +127,52 @@ PHP);
     }
 });
 
+it('intercepts an interactive AskUserQuestion and returns needs_clarification instead of hanging', function (): void {
+    // Stub a claude binary that emits a stream-json AskUserQuestion event
+    // (the model trying to prompt the human) and then blocks on `sleep` —
+    // exactly the production hang. The driver must SIGTERM it and convert the
+    // captured question into the needs_clarification contract, returning fast.
+    $stub = sys_get_temp_dir().'/ai-team-claude-stub-'.uniqid().'.sh';
+    $event = (string) json_encode([
+        'type' => 'assistant',
+        'message' => ['content' => [[
+            'type' => 'tool_use',
+            'name' => 'AskUserQuestion',
+            'input' => ['questions' => [[
+                'question' => 'Which database should I use?',
+                'options' => [['label' => 'MySQL'], ['label' => 'Postgres']],
+            ]]],
+        ]]],
+    ]);
+    file_put_contents($stub, "#!/bin/sh\nprintf '%s\\n' '{$event}'\nexec sleep 30\n");
+    chmod($stub, 0o755);
+
+    try {
+        $driver = new CliLlmDriver(
+            driverName: 'claude-stub',
+            binary: $stub,
+            args: ['--output-format', 'stream-json'],
+            timeout: 30,
+        );
+
+        $start = microtime(true);
+        $output = $driver->generate('SYS', 'USER');
+        $elapsed = microtime(true) - $start;
+
+        // Returned well before the 30s sleep — no hang.
+        expect($elapsed)->toBeLessThan(15.0);
+
+        $decoded = json_decode($output, true);
+        expect($decoded)
+            ->toBeArray()
+            ->and($decoded['action'] ?? null)->toBe('needs_clarification')
+            ->and($decoded['question'] ?? '')->toContain('Which database should I use?')
+            ->and($decoded['question'] ?? '')->toContain('options: MySQL, Postgres');
+    } finally {
+        @unlink($stub);
+    }
+});
+
 it('strips ai-team framework env vars but keeps provider keys when spawning the agent', function (): void {
     // Simulate ai-team's worker process env: framework secrets that must NOT
     // leak into the child (or `migrate:fresh` runs against ai-team's DB),

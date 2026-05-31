@@ -23,6 +23,15 @@ namespace App\AI;
  */
 final class ClaudeStreamJsonParser
 {
+    /**
+     * Claude Code tools that block waiting for a selection in the terminal.
+     * In headless (`-p`) mode there is no human at the keyboard, so a
+     * `tool_use` for any of these would stall the run until the driver
+     * timeout. We detect them, capture the question(s), and let the driver
+     * stop the process and route them through the clarification flow.
+     */
+    private const BLOCKING_TOOLS = ['AskUserQuestion', 'ExitPlanMode'];
+
     private string $buffer = '';
 
     private ?string $finalResult = null;
@@ -31,6 +40,8 @@ final class ClaudeStreamJsonParser
     private array $assistantText = [];
 
     private int $sessionEvents = 0;
+
+    private ?string $clarification = null;
 
     public function feed(string $chunk): string
     {
@@ -60,6 +71,17 @@ final class ClaudeStreamJsonParser
         }
 
         return null;
+    }
+
+    /**
+     * The human-readable question(s) the model tried to ask through an
+     * interactive tool, or null if no blocking tool was invoked. When set,
+     * the driver should stop the process and convert this into the
+     * orchestrator's `needs_clarification` contract.
+     */
+    public function clarificationRequested(): ?string
+    {
+        return $this->clarification;
     }
 
     private function renderLine(string $line): string
@@ -118,6 +140,14 @@ final class ClaudeStreamJsonParser
             } elseif ($kind === 'tool_use') {
                 $name = (string) ($c['name'] ?? 'tool');
                 $input = $c['input'] ?? [];
+
+                if ($this->clarification === null && self::isBlockingTool($name)) {
+                    $this->clarification = self::extractClarification($input);
+                    $out .= "→ {$name} — interactive prompt, routing to clarification\n";
+
+                    continue;
+                }
+
                 $preview = self::previewInput($input);
                 $out .= "→ {$name}({$preview})\n";
             }
@@ -146,6 +176,74 @@ final class ClaudeStreamJsonParser
         }
 
         return $out;
+    }
+
+    private static function isBlockingTool(string $name): bool
+    {
+        foreach (self::BLOCKING_TOOLS as $tool) {
+            if (strcasecmp($name, $tool) === 0) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Render the input of a blocking interactive tool into a single
+     * human-readable clarification string. Handles AskUserQuestion's
+     * `questions` array (each with optional multiple-choice `options`) and
+     * ExitPlanMode's `plan` markdown. Falls back to a generic prompt when
+     * the shape is unrecognised.
+     *
+     * @param  mixed  $input
+     */
+    private static function extractClarification($input): string
+    {
+        $input = is_array($input) ? $input : [];
+
+        // AskUserQuestion: { questions: [ { question, options: [ { label } ] } ] }
+        $questions = $input['questions'] ?? null;
+        if (is_array($questions) && $questions !== []) {
+            $lines = [];
+            foreach ($questions as $q) {
+                if (! is_array($q)) {
+                    continue;
+                }
+                $text = trim((string) ($q['question'] ?? ''));
+                if ($text === '') {
+                    continue;
+                }
+                $labels = [];
+                foreach ((array) ($q['options'] ?? []) as $opt) {
+                    $label = is_array($opt) ? trim((string) ($opt['label'] ?? '')) : trim((string) $opt);
+                    if ($label !== '') {
+                        $labels[] = $label;
+                    }
+                }
+                $lines[] = $labels === []
+                    ? $text
+                    : $text.' (options: '.implode(', ', $labels).')';
+            }
+            if ($lines !== []) {
+                return implode("\n", $lines);
+            }
+        }
+
+        // ExitPlanMode: { plan: "markdown" }. Collapse to a single line so the
+        // clarification formatter (which splits on newlines) doesn't fragment
+        // the plan into disconnected bullet points.
+        $plan = trim((string) ($input['plan'] ?? ''));
+        if ($plan !== '') {
+            $flat = trim((string) preg_replace('/\s+/', ' ', $plan));
+            if (mb_strlen($flat) > 600) {
+                $flat = mb_substr($flat, 0, 600).'…';
+            }
+
+            return "I've prepared a plan and need your approval before continuing — reply with approval or the changes you want. Plan: {$flat}";
+        }
+
+        return 'I need your input before I can continue, but I cannot prompt you in this environment. Please tell me how to proceed.';
     }
 
     /** @param mixed $input */

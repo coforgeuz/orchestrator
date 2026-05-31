@@ -101,6 +101,7 @@ final class CliLlmDriver implements LlmDriver
         );
 
         $parser = $streamJson ? new ClaudeStreamJsonParser : null;
+        $clarificationSignalled = false;
 
         if ($onChunk !== null) {
             // Surface the actual command at the top of the live panel so
@@ -126,7 +127,7 @@ final class CliLlmDriver implements LlmDriver
             // (which would treat each non-JSON stderr line as a passthrough,
             // dirtying the rendered panel) and so genuine claude errors
             // ("unknown option --output-format") become visible.
-            $streamer = static function (string $type, string $data) use ($parser, $onChunk): void {
+            $streamer = static function (string $type, string $data) use ($parser, $onChunk, $process, &$clarificationSignalled): void {
                 if ($type === Process::ERR) {
                     if ($onChunk !== null && $data !== '') {
                         $lines = preg_split("/\r?\n/", rtrim($data, "\n")) ?: [];
@@ -143,6 +144,25 @@ final class CliLlmDriver implements LlmDriver
                 $rendered = $parser->feed($data);
                 if ($onChunk !== null && $rendered !== '') {
                     $onChunk($rendered, 'out');
+                }
+
+                // Interactive prompt interception: the model invoked a Claude
+                // Code tool that blocks on a terminal selection (AskUserQuestion,
+                // ExitPlanMode). Headless, no human can answer, so the run would
+                // hang until the driver timeout. SIGTERM the process now; the
+                // captured question is returned as a needs_clarification result
+                // after wait() so the orchestrator routes it to the tracker.
+                if (! $clarificationSignalled && $parser->clarificationRequested() !== null) {
+                    $clarificationSignalled = true;
+                    if ($onChunk !== null) {
+                        $onChunk("[ai-team] interactive prompt detected — stopping agent and routing the question to the tracker.\n", 'out');
+                    }
+                    try {
+                        $process->signal(defined('SIGTERM') ? SIGTERM : 15);
+                    } catch (\Throwable) {
+                        // Process may have already exited; the post-wait branch
+                        // still converts the captured question.
+                    }
                 }
             };
         } elseif ($onChunk !== null) {
@@ -169,6 +189,22 @@ final class CliLlmDriver implements LlmDriver
         }
 
         $process->wait();
+
+        // If we SIGTERM'd the process because it tried to ask the human a
+        // question through an interactive tool, surface that as the framework's
+        // needs_clarification contract rather than treating the stopped process
+        // as a failure. The orchestrator posts it to the tracker, and the run
+        // resumes once a human replies there.
+        if ($parser !== null) {
+            $clarification = $parser->clarificationRequested();
+            if ($clarification !== null && $clarification !== '') {
+                if ($onChunk !== null) {
+                    $onChunk("[done] routed to clarification\n", 'out');
+                }
+
+                return self::needsClarificationJson($clarification);
+            }
+        }
 
         if (! $process->isSuccessful()) {
             throw new RuntimeException(sprintf(
@@ -222,6 +258,19 @@ final class CliLlmDriver implements LlmDriver
         }
 
         return trim($process->getOutput());
+    }
+
+    /**
+     * Wrap an intercepted interactive question in the orchestrator's
+     * `needs_clarification` JSON contract so OutputParser routes it to the
+     * tracker exactly as if the agent had emitted it deliberately.
+     */
+    private static function needsClarificationJson(string $question): string
+    {
+        return (string) json_encode(
+            ['action' => 'needs_clarification', 'question' => $question],
+            JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE,
+        );
     }
 
     private static function clip(string $s, int $max): string
